@@ -1,0 +1,40 @@
+set $mod Mod1
+
+default_border none
+default_floating_border none
+hide_edge_borders both
+workspace_layout tabbed
+focus_wrapping yes
+
+bindsym $mod+Tab fullscreen disable; focus right; fullscreen enable
+bindsym $mod+Shift+Tab fullscreen disable; focus left; fullscreen enable
+bindsym F9 fullscreen disable; focus right; fullscreen enable
+bindsym F8 fullscreen disable; focus left; fullscreen enable
+bindsym $mod+1 workspace number 1
+bindsym $mod+2 workspace number 2
+bindsym $mod+3 workspace number 3
+bindsym $mod+q kill
+bindsym $mod+Return exec foot
+bindsym $mod+Shift+f fullscreen toggle
+
+for_window [app_id="foot"] fullscreen enable
+
+bar {
+    id carddeck_osd
+    mode invisible
+    position top
+    height 36
+    font pango:DejaVu Sans 12
+    workspace_buttons no
+    binding_mode_indicator no
+    tray_output none
+    status_command /usr/bin/carddeck-osd-status
+    colors {
+        background #00000000
+        statusline #ffffff
+    }
+}
+
+exec /usr/bin/carddeck-osd
+exec foot --title=CardDeck-TUI tmux new-session -A -s carddeck
+exec foot --title=CardDeck-Monitor /usr/bin/carddeck-dashboard

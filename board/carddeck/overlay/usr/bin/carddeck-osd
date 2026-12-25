@@ -1,0 +1,55 @@
+#!/bin/sh
+
+status_file="$XDG_RUNTIME_DIR/carddeck-osd.json"
+token_file="$XDG_RUNTIME_DIR/carddeck-osd-token"
+previous=
+generation=0
+
+cleanup() {
+    rm -f "$status_file" "$status_file.tmp" "$token_file"
+}
+trap cleanup EXIT
+
+swaymsg -m -t subscribe '["window","workspace"]' |
+    jq --unbuffered -r 'select(.change == "focus") | "focus"' |
+    while IFS= read -r event; do
+        status=$(swaymsg -t get_tree -r | jq -c '
+            [
+              recurse(.nodes[]?, .floating_nodes[]?)
+              | select(.type == "workspace")
+              | [recurse(.nodes[]?, .floating_nodes[]?)
+                 | select(.type == "con" and
+                          (.app_id != null or .window_properties != null))]
+              | to_entries[]
+              | select(.value.focused)
+              | {
+                  full_text: ("  " + ((.key + 1) | tostring) + "   "
+                              + ((.value.name // .value.app_id // "Window")
+                                 | explode
+                                 | map(if . == 10 or . == 13 or . == 9 then 32 else . end)
+                                 | implode | .[0:100]) + "  "),
+                  color: "#ffffff",
+                  background: "#243043ed",
+                  name: "carddeck",
+                  instance: (.value.id | tostring)
+                }
+            ]')
+        if [ -z "$status" ] || [ "$status" = "[]" ]; then
+            previous=
+            continue
+        fi
+        [ "$status" != "$previous" ] || continue
+        previous=$status
+        printf '%s\n' "$status" > "$status_file.tmp"
+        mv "$status_file.tmp" "$status_file"
+        generation=$((generation + 1))
+        token="$$-$generation"
+        printf '%s\n' "$token" > "$token_file"
+        swaymsg -q 'bar carddeck_osd mode overlay'
+        (
+            sleep 2
+            if [ "$(cat "$token_file" 2>/dev/null)" = "$token" ]; then
+                swaymsg -q 'bar carddeck_osd mode invisible'
+            fi
+        ) &
+    done

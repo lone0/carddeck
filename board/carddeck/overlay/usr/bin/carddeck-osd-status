@@ -1,0 +1,10 @@
+#!/bin/sh
+
+status_file="$XDG_RUNTIME_DIR/carddeck-osd.json"
+printf '{"version":1}\n[[]\n'
+while :; do
+    if [ -r "$status_file" ]; then
+        printf ',%s\n' "$(cat "$status_file")"
+    fi
+    sleep 0.2
+done
