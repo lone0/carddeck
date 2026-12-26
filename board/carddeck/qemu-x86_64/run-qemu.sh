@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-ROOT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../../.." && pwd)
 QEMU=${QEMU:-"$ROOT/host-qemu/usr/bin/qemu-system-x86_64"}
 IMAGE="$ROOT/output/images"
 export QEMU_MODULE_DIR="$ROOT/host-qemu/usr/lib/x86_64-linux-gnu/qemu"

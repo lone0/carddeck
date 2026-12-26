@@ -37,4 +37,4 @@ bar {
 
 exec /usr/bin/carddeck-osd
 exec foot --title=CardDeck-TUI tmux new-session -A -s carddeck
-exec foot --title=CardDeck-Monitor /usr/bin/carddeck-dashboard
+exec foot --title=CardDeck-Monitor /usr/bin/card-monitor

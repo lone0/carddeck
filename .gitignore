@@ -1,3 +1,4 @@
 /buildroot-2026.11/
 /host-qemu/
 /output/
+__pycache__/
