@@ -45,6 +45,18 @@ CPU usage is calculated from changes in aggregate CPU times. Memory used
 percentage is based on `MemTotal - MemAvailable`; the card also shows
 `MemFree`, total, and available memory, since free and available are different.
 
+## Terminal fonts
+
+**Decision:** Foot uses Terminus at its native 16-pixel size, with scalable
+Noto Sans Mono and GNU Unifont as fallbacks. The OSD also uses Noto Sans Mono.
+Fontconfig selectively permits the two bitmap families.
+
+**Reason:** Terminus is designed for terminal reading; Unifont provides
+16-pixel CJK glyphs and broad Basic Multilingual Plane coverage that Terminus
+lacks. Noto Sans Mono adds broad Latin coverage in a compact scalable font.
+Glyph coverage does not provide an input method, and the included Unifont does
+not supply every regional CJK variant.
+
 ## Buildroot integration and hardware
 
 **Decision:** CardDeck is a Buildroot external tree, with upstream Buildroot

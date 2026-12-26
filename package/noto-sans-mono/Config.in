@@ -1,0 +1,6 @@
+config BR2_PACKAGE_NOTO_SANS_MONO
+	bool "Noto Sans Mono scalable fallback"
+	help
+	  Monospaced scalable font with broad Latin character coverage.
+
+	  https://github.com/notofonts/noto-fonts

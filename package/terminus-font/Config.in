@@ -1,0 +1,6 @@
+config BR2_PACKAGE_TERMINUS_FONT
+	bool "Terminus terminal bitmap font"
+	help
+	  Monospaced bitmap font designed for terminal use.
+
+	  https://terminus-font.sourceforge.net/

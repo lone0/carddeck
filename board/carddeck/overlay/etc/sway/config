@@ -24,7 +24,7 @@ bar {
     mode invisible
     position top
     height 36
-    font pango:DejaVu Sans 12
+    font pango:Noto Sans Mono 12
     workspace_buttons no
     binding_mode_indicator no
     tray_output none

@@ -10,6 +10,17 @@ See [DESIGN.md](DESIGN.md) for the design decisions and their reasons.
 The current image includes a browser for future AI-agent access to web pages;
 agent integration is not yet implemented. Cards remain text-based.
 
+## Terminal fonts
+
+The current target uses Terminus at its native 16-pixel bitmap size, with
+scalable Noto Sans Mono as a fallback for additional Latin characters and GNU
+Unifont as a bitmap fallback for Chinese, Japanese, Korean, and other text.
+For example, `cat /etc/motd` displays a multilingual welcome.
+
+Unifont's included bitmap covers the Basic Multilingual Plane; it does not
+provide every supplementary character or locale-specific CJK glyph variant.
+Font coverage alone does not provide an input method for these languages.
+
 ## Hardware targets
 
 | Target | Defconfig | Status |
@@ -85,4 +96,10 @@ Rebuilding the filesystem image recreates `output/images/rootfs.ext2`; save
 guest data and shut down QEMU before doing so. Run the image with
 `board/carddeck/qemu-x86_64/run-qemu.sh`. The launcher uses KVM and defaults to
 the QEMU binary and modules under `host-qemu/`, which are not included in the
-repository.
+repository. It requests a 1024×768 display and disables QEMU's zoom-to-fit;
+host display scaling can still affect physical pixel mapping. To run an image
+from a different directory without changing the default disk:
+
+```sh
+CARDDECK_IMAGE_DIR="$PWD/output/<target>/images" board/carddeck/qemu-x86_64/run-qemu.sh
+```
