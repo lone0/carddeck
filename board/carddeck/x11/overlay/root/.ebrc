@@ -1,0 +1,5 @@
+# Default non-interactive CardDeck agent configuration for edbrowse
+jar = /tmp/edbrowse-cookies
+certfile = /etc/ssl/certs/ca-certificates.crt
+cachedir = /tmp/edbrowse-cache
+cachesize = 32

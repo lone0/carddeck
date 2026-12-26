@@ -1,0 +1,16 @@
+config BR2_PACKAGE_EDBROWSE
+	bool "edbrowse"
+	depends on BR2_USE_MMU
+	depends on BR2_TOOLCHAIN_HAS_THREADS
+	select BR2_PACKAGE_QUICKJS_NG
+	select BR2_PACKAGE_LIBCURL
+	select BR2_PACKAGE_OPENSSL
+	select BR2_PACKAGE_PCRE2
+	select BR2_PACKAGE_READLINE
+	select BR2_PACKAGE_UNIXODBC
+	help
+	  Edbrowse is a command-line web browser, DOM/JS engine
+	  (powered by QuickJS-ng), and text editor tailored for
+	  scriptable and AI-agent web access with zero GPU/Mesa deps.
+
+	  https://edbrowse.org/

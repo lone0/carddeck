@@ -1,0 +1,11 @@
+config BR2_PACKAGE_XCLIP
+	bool "xclip"
+	depends on BR2_PACKAGE_XORG7
+	select BR2_PACKAGE_XLIB_LIBX11
+	select BR2_PACKAGE_XLIB_LIBXMU
+	help
+	  Command line interface to the X11 clipboard (selections,
+	  MIME targets, UTF8_STRING, and image/png support for tmux
+	  and terminal AI agents).
+
+	  https://github.com/astrand/xclip

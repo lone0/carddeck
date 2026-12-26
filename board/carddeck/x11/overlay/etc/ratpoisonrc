@@ -1,0 +1,40 @@
+# CardDeck X11 Fullscreen Card Deck (ratpoison)
+set border 0
+set padding 0 0 0 0
+set barpadding 10 6
+set barborder 1
+set bargravity ne
+set msgwait 2
+set fgcolor #ffffff
+set bgcolor #243043
+set winfmt %n%s %t
+set infofmt   %n   %t  
+set wingravity nw
+set transgravity nw
+set maxsizegravity nw
+set startup_message off
+set font DejaVu Sans Mono-10
+
+# 2-second OSD on card switch (parity with Wayland carddeck-osd)
+addhook switchwin info
+
+# Switch fullscreen cards: F8/F9 and Alt+Tab / Alt+Shift+Tab
+definekey top F9 next
+definekey top F8 prev
+definekey top M-Tab next
+definekey top M-ISO_Left_Tab prev
+
+# Jump directly to cards 1..5
+definekey top M-1 select 0
+definekey top M-2 select 1
+definekey top M-3 select 2
+definekey top M-4 select 3
+definekey top M-5 select 4
+
+# Show card list / close card / spawn new terminal card
+definekey top M-w windows
+definekey top M-q delete
+definekey top M-Return exec env LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 xterm -T CardDeck-Shell -e /bin/bash -l
+
+# Startup cards: Card #1 = CardDeck-Monitor, Card #2 = CardDeck-TUI (tmux)
+exec env LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 sh -c 'xterm -T CardDeck-Monitor -e /usr/bin/card-monitor & i=0; while [ $i -lt 50 ] && ! ratpoison -c windows 2>/dev/null | grep -q CardDeck-Monitor; do sleep 0.1; i=$((i+1)); done; xterm -T CardDeck-TUI -e tmux -u new-session -A -s carddeck & i=0; while [ $i -lt 50 ] && ! ratpoison -c windows 2>/dev/null | grep -q CardDeck-TUI; do sleep 0.1; i=$((i+1)); done; ratpoison -c "select 0"'

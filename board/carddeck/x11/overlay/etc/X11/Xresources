@@ -1,0 +1,36 @@
+XTerm*termName: xterm-256color
+XTerm*utf8: 1
+XTerm*locale: true
+XTerm*faceName: DejaVu Sans Mono
+XTerm*faceSize: 10
+XTerm*renderFont: true
+XTerm*scrollBar: false
+XTerm*internalBorder: 2
+XTerm*saveLines: 10000
+XTerm*metaSendsEscape: true
+XTerm*selectToClipboard: true
+XTerm*allowWindowOps: true
+XTerm*disallowedWindowOps: 20,21,SetXprop
+XTerm*VT100.Translations: #override \
+  Ctrl Shift <Key>C: copy-selection(CLIPBOARD) \n\
+  Ctrl Shift <Key>V: insert-selection(CLIPBOARD)
+
+XTerm*background: #111827
+XTerm*foreground: #e5e7eb
+XTerm*cursorColor: #93c5fd
+XTerm*color0:  #374151
+XTerm*color1:  #f87171
+XTerm*color2:  #4ade80
+XTerm*color3:  #facc15
+XTerm*color4:  #60a5fa
+XTerm*color5:  #c084fc
+XTerm*color6:  #22d3ee
+XTerm*color7:  #e5e7eb
+XTerm*color8:  #6b7280
+XTerm*color9:  #fca5a5
+XTerm*color10: #86efac
+XTerm*color11: #fde047
+XTerm*color12: #93c5fd
+XTerm*color13: #d8b4fe
+XTerm*color14: #67e8f9
+XTerm*color15: #f9fafb

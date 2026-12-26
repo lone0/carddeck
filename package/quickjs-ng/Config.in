@@ -1,0 +1,9 @@
+config BR2_PACKAGE_QUICKJS_NG
+	bool "quickjs-ng"
+	depends on BR2_USE_MMU
+	depends on BR2_TOOLCHAIN_HAS_THREADS
+	help
+	  QuickJS-ng is the actively maintained fork of the QuickJS
+	  embeddable JavaScript engine (ES2023+, C11, zero GUI deps).
+
+	  https://github.com/quickjs-ng/quickjs
