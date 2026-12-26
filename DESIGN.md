@@ -36,14 +36,18 @@ individual card.
 ## Monitor card
 
 **Decision:** `card-monitor` is a C terminal program built and installed by a
-Buildroot package. It reads Linux `/proc` for uptime, load, CPU, and memory,
-and updates values in place instead of repeatedly clearing the screen.
+Buildroot package. It shows the board or CPU model and online CPU count, reads
+Linux `/proc` for uptime, load, CPU, and memory, and updates values in place
+instead of repeatedly clearing the screen.
 
 **Reason:** Buildroot can cross-compile and install the program for different
 targets, while in-place updates avoid the flicker caused by full redraws.
 CPU usage is calculated from changes in aggregate CPU times. Memory used
 percentage is based on `MemTotal - MemAvailable`; the card also shows
 `MemFree`, total, and available memory, since free and available are different.
+
+The monitor's button or `b` key opens a fullscreen btop card. A serialized
+Sway lookup focuses an existing btop card rather than creating a duplicate.
 
 ## Terminal fonts
 

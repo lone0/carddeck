@@ -10,6 +10,9 @@ See [DESIGN.md](DESIGN.md) for the design decisions and their reasons.
 The current image includes a browser for future AI-agent access to web pages;
 agent integration is not yet implemented. Cards remain text-based.
 
+On the monitor card, click **Open btop** or press `b` to open the btop card.
+Using the button again switches to the existing card instead of opening another.
+
 ## Terminal fonts
 
 The current target uses Terminus at its native 16-pixel bitmap size, with

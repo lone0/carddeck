@@ -1,0 +1,36 @@
+#!/bin/sh
+set -eu
+
+exec 9>"$XDG_RUNTIME_DIR/carddeck-btop.lock"
+flock -x 9
+
+find_card() {
+    tree=$(swaymsg -t get_tree -r) || return 1
+    printf '%s\n' "$tree" | jq -r '
+        first(recurse(.nodes[]?, .floating_nodes[]?)
+              | select(.app_id == "carddeck-btop" and (.id | type == "number"))
+              | .id) // empty'
+}
+
+card=$(find_card) || exit 1
+if [ -n "$card" ]; then
+    result=$(swaymsg -r "fullscreen disable; [con_id=$card] focus; fullscreen enable") || exit 1
+    printf '%s\n' "$result" | jq -e 'length > 0 and all(.[]; .success == true)' >/dev/null
+    exit
+fi
+
+foot --app-id=carddeck-btop --title=CardDeck-btop btop 9>&- </dev/null >/dev/null 2>&1 &
+child=$!
+
+attempt=0
+while [ "$attempt" -lt 100 ]; do
+    card=$(find_card) || break
+    [ -n "$card" ] && exit 0
+    kill -0 "$child" 2>/dev/null || break
+    sleep 0.1
+    attempt=$((attempt + 1))
+done
+
+kill "$child" 2>/dev/null || :
+wait "$child" 2>/dev/null || :
+exit 1

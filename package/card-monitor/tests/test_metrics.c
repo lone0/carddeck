@@ -17,6 +17,7 @@ int main(void)
 {
 	struct cpu_times previous, current;
 	struct memory_info memory;
+	char model[160] = "";
 	double percent;
 	FILE *file = fixture("cpu 100 20 30 400 50 6 7 8 9 10\n");
 	assert(read_cpu_times(file, &previous));
@@ -49,5 +50,18 @@ int main(void)
 	fclose(file);
 	assert(memory.free == 1000 && memory.available == 1000);
 	assert(memory.used_percent == 0.0);
+
+	file = fixture("processor : 0\nHardware : Board Model\n"
+			"model name :  Example CPU  \n");
+	assert(read_cpu_model(file, model, sizeof(model)));
+	assert(strcmp(model, "Example CPU") == 0);
+	fclose(file);
+	file = fixture("processor : 0\nHardware : ARM Board\n");
+	assert(read_cpu_model(file, model, sizeof(model)));
+	assert(strcmp(model, "ARM Board") == 0);
+	fclose(file);
+	file = fixture("processor : 0\nmodel name :  \n");
+	assert(!read_cpu_model(file, model, sizeof(model)));
+	fclose(file);
 	return 0;
 }

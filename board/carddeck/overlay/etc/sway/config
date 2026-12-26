@@ -18,6 +18,7 @@ bindsym $mod+Return exec foot
 bindsym $mod+Shift+f fullscreen toggle
 
 for_window [app_id="foot"] fullscreen enable
+for_window [app_id="carddeck-btop"] fullscreen enable
 
 bar {
     id carddeck_osd
