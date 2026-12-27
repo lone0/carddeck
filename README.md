@@ -12,6 +12,18 @@ The Wayland image includes a browser (`Cog` + `WPE WebKit`) for future AI-agent
 access to web pages; agent integration is not yet implemented. Cards remain
 text-based.
 
+## Terminal fonts
+
+Both Wayland (`foot`) and X11 (`xterm`) targets use **Terminus** at its native
+16-pixel bitmap size, with scalable **Noto Sans Mono** as a fallback for
+additional Latin characters and **GNU Unifont** as a 16-pixel bitmap fallback
+for Chinese, Japanese, Korean, and other BMP text. Run `cat /etc/motd` to test
+multilingual rendering.
+
+Unifont's included bitmap covers the Basic Multilingual Plane; it does not
+provide every supplementary character or locale-specific CJK glyph variant.
+Font coverage alone does not provide an input method for these languages.
+
 ## Hardware targets
 
 | Target | Display stack | Defconfig | Status |

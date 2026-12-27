@@ -14,7 +14,8 @@ case "$1" in
     export TERM=xterm-256color
     export LC_ALL=C
     export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-    [ -f /etc/X11/Xresources ] && xrdb -merge /etc/X11/Xresources 2>/dev/null
+    [ -x /usr/bin/fc-cache ] && fc-cache -s 2>/dev/null
+    [ -f /etc/X11/Xresources ] && xrdb -load /etc/X11/Xresources 2>/dev/null
     xsetroot -solid "#0d1117" 2>/dev/null
     start-stop-daemon -S -q -b -m -p $PIDFILE --exec /usr/bin/ratpoison -- -f /etc/ratpoisonrc
     echo "OK"
@@ -22,6 +23,7 @@ case "$1" in
   stop)
     printf "Stopping Card Deck: "
     start-stop-daemon -K -q -p $PIDFILE 2>/dev/null || killall ratpoison 2>/dev/null || true
+    killall xterm 2>/dev/null || true
     echo "OK"
     ;;
   restart)

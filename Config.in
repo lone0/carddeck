@@ -2,7 +2,11 @@ menu "CardDeck packages"
 
 source "$BR2_EXTERNAL_CARDDECK_PATH/package/card-monitor/Config.in"
 source "$BR2_EXTERNAL_CARDDECK_PATH/package/edbrowse/Config.in"
+source "$BR2_EXTERNAL_CARDDECK_PATH/package/gnu-unifont/Config.in"
+source "$BR2_EXTERNAL_CARDDECK_PATH/package/iosevka-term/Config.in"
+source "$BR2_EXTERNAL_CARDDECK_PATH/package/noto-sans-mono/Config.in"
 source "$BR2_EXTERNAL_CARDDECK_PATH/package/quickjs-ng/Config.in"
+source "$BR2_EXTERNAL_CARDDECK_PATH/package/terminus-font/Config.in"
 source "$BR2_EXTERNAL_CARDDECK_PATH/package/xclip/Config.in"
 
 endmenu

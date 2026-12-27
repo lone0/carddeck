@@ -121,6 +121,28 @@ Mesa3D, which is unnecessary weight on a 2D-only MIPS-III board with no 3D GPU.
 forms, and cookies over stdin/stdout (~5 MB combined) with zero Mesa or GUI
 dependencies — ideal for programmatic AI-agent web access.
 
+## Terminal fonts
+
+**Decision:** Both Wayland (`foot`) and X11 (`xterm` via `libXft`/Fontconfig)
+use **Terminus** at its native 16-pixel bitmap size (`8x16` cells) as the
+primary terminal font, with scalable **Noto Sans Mono** for extended Latin and
+**GNU Unifont** (`16x16` bitmap) as the CJK/BMP fallback. Both OSDs (`swaybar`
+and `ratpoison`) use **Noto Sans Mono**. Shared Fontconfig rules
+(`75-carddeck-bitmaps.conf` and `76-carddeck-fallback.conf`) enable the bitmap
+families and define the fallback chain; `/etc/motd` provides a multilingual
+smoke test.
+
+**Reason:** Terminus is engineered for crisp pixel-aligned terminal reading
+with minimal CPU overhead, while 16-pixel Unifont aligns 2:1 with Terminus
+for CJK glyphs without shifting `tmux` pane borders. Because Terminus has
+12 px ascent / 4 px descent while Unifont CJK glyphs use 14 px ascent / 2 px
+descent, `foot` uses `line-height=20px` and `xterm` sets `scaleHeight: 1.15`
+(~18–19 px rows, `127x31` cells on the YeeLoong's 1024x600 LCD) so tall CJK
+strokes are never clipped while bitmaps remain 1:1 unscaled. Noto Sans Mono
+adds broad Latin coverage in a compact scalable font. Glyph coverage does not
+provide an input method, and Unifont covers the Basic Multilingual Plane rather
+than every regional CJK variant.
+
 ## Monitor card
 
 **Decision:** `card-monitor` (`package/card-monitor/`) is a portable C terminal

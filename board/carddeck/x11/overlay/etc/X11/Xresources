@@ -1,8 +1,11 @@
 XTerm*termName: xterm-256color
 XTerm*utf8: 1
+XTerm*utf8Fonts: 1
 XTerm*locale: true
-XTerm*faceName: DejaVu Sans Mono
-XTerm*faceSize: 10
+XTerm*cjkWidth: false
+XTerm*faceName: Terminus:pixelsize=16
+XTerm*faceNameDoublesize: Unifont:pixelsize=16
+XTerm*scaleHeight: 1.15
 XTerm*renderFont: true
 XTerm*scrollBar: false
 XTerm*internalBorder: 2

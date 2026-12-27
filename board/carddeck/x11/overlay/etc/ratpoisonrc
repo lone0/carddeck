@@ -13,7 +13,7 @@ set wingravity nw
 set transgravity nw
 set maxsizegravity nw
 set startup_message off
-set font DejaVu Sans Mono-10
+set font Noto Sans Mono-11
 
 # 2-second OSD on card switch (parity with Wayland carddeck-osd)
 addhook switchwin info
