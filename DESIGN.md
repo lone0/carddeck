@@ -3,12 +3,22 @@
 This document records the current design decisions and their reasons. For
 build commands and supported targets, see [README.md](README.md).
 
-## Text-first cards and startup order
+## Cards, unmanaged windows, and startup order
+
+**Definition:**
+- A **card** is a TUI application inside a fullscreen terminal launched and
+  lifecycle-managed by `card-launcher` (`/usr/bin/card-launcher`).
+- A **window** created by a third-party application, CLI command, or AI agent
+  (such as `Cog`) may look and feel identical in Sway or `ratpoison`, but it is
+  not a card and its lifecycle belongs to its creator.
 
 **Decision:** CardDeck presents fullscreen, text-based cards rather than a
-desktop. Both display stacks start two cards in deterministic order:
-1. **Card #1 — `CardDeck-Monitor`:** `/usr/bin/card-monitor` (focused on boot).
-2. **Card #2 — `CardDeck-TUI`:** `tmux` session `carddeck`.
+desktop. Both display stacks start `CardDeck-Launcher` (`/usr/bin/card-launcher`),
+which is the direct parent process of every managed card terminal. On a fresh
+install (when `/var/lib/carddeck/deck` does not yet exist), `card-launcher`
+seeds `CardDeck-TUI` (`tmux` session `carddeck`) as the factory card; once
+`/var/lib/carddeck/deck` exists, users decide whether it stays open or is closed
+across reboots until the disk is formatted or reinstalled.
 
 **Reason:** The card and its text interaction are the product. Window
 management, terminals, and graphics infrastructure support that experience;
@@ -143,13 +153,44 @@ adds broad Latin coverage in a compact scalable font. Glyph coverage does not
 provide an input method, and Unifont covers the Basic Multilingual Plane rather
 than every regional CJK variant.
 
-## Monitor card
+## Card launcher and persistent cards
 
-**Decision:** `card-monitor` (`package/card-monitor/`) is a portable C terminal
-program reading Linux `/proc` and updating in place without full-screen clears.
+**Decision:** `card-launcher` (`package/card-launcher/`) is a portable C11
+program that combines the system dashboard (board/CPU model including MIPS
+`/proc/cpuinfo`, online CPU count, `/proc` uptime/load/CPU/memory updated in
+place) with persistent card lifecycle management:
+- **Parent-process ownership:** `card-launcher` is the direct parent of every
+  managed card terminal (`foot` on Wayland, `xterm` on X11 via a thin
+  display-stack `/usr/bin/carddeck-wm` adapter). Launcher buttons (e.g.,
+  `[ Open btop ]` / `b`, deduplicated by singleton key) and WM keybindings
+  (`Alt+Enter` calling `card-launcher --open ...` over a local Unix socket)
+  both spawn terminals through `card-launcher`.
+- **Persistent state (`/var/lib/carddeck/`):** Stores the ordered `deck` list,
+  monotonic `next-id`, and per-card directories `cards/<id>/{title,argv,cwd[,singleton]}`
+  using atomic `tmp` + `fsync` + `rename` writes. On boot, `card-launcher`
+  restores all persisted cards in their saved order and returns focus to
+  `CardDeck-Launcher`.
+- **Direct container (`card-run`):** Each managed terminal runs
+  `/usr/bin/card-run <id>`, which restores and tracks live `cwd` from
+  `/proc/<child_pid>/cwd`. If the TUI app crashes or fails to launch (non-zero
+  exit or crash signal), `card-run` keeps the card open with all error messages
+  visible (`Enter` to restart, `Alt+Q` to close), preserving it across reboots
+  so it is resurrected next boot. Clean exits (`exit 0`) close the terminal.
+- **Shutdown-safe close detection:** `Alt+Q` uses standard WM close
+  (`kill`/`delete`), leaving unmanaged windows untouched. When a managed child
+  terminal exits, `card-launcher` wakes via `SIGCHLD`, waits a 50 ms debounce,
+  and removes the card from `deck` only if `card-launcher` is not shutting down
+  and `carddeck-wm ping` confirms the WM is still alive. Reboot, poweroff,
+  service restart, or sudden power loss leaves `deck` intact.
+- **Deferred:** Restoring last screen text (`cards/<id>/screen.txt`) is
+  deferred to a future phase; the per-card directory reserves space for it.
 
-**Reason:** Cross-compiles identically for both `x86_64` and `mips64el`
-Loongson-2F targets with host unit tests (`package/card-monitor/tests/`).
+**Reason:** Making `card-launcher` the parent of all managed card terminals
+gives exact card count, order, and close detection directly from POSIX process
+semantics without WM polling or `Alt+Q` hacks, while separating the card
+container (`card-run`) from the TUI app ensures crashed apps remain inspectable
+and recoverable across reboots. Cross-compiles identically for `x86_64` and
+`mips64el` Loongson-2F with host unit tests (`package/card-launcher/tests/`).
 
 ## Buildroot version pinning, startup, and locale
 
@@ -160,7 +201,7 @@ Loongson-2F targets with host unit tests (`package/card-monitor/tests/`).
 - Shared `etc/locale.conf` and `00-locale.sh` select `en_US.UTF-8`
   (`BR2_GENERATE_LOCALE="en_US.UTF-8"`). On X11, `S42carddeck` starts
   `ratpoison` under `LC_ALL=C` (matching Buildroot's purged X11 locale table)
-  while launching `xterm`, `tmux`, and `card-monitor` under `en_US.UTF-8`.
+  while launching `xterm`, `tmux`, and `card-launcher` under `en_US.UTF-8`.
 
 **Reason:** Keeps both targets aligned on a single Buildroot tree and ensures
 `tmux 3.6b` and `ratpoison 1.4.9` start cleanly on every boot without

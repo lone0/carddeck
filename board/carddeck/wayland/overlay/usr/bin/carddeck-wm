@@ -1,0 +1,60 @@
+#!/bin/sh
+set -eu
+
+cmd=${1:-}
+[ -n "$cmd" ] || exit 2
+shift
+
+find_by_app_id() {
+    target=$1
+    tree=$(swaymsg -t get_tree -r) || return 1
+    printf '%s\n' "$tree" | jq -r --arg app "$target" '
+        first(recurse(.nodes[]?, .floating_nodes[]?)
+              | select(.app_id == $app and (.id | type == "number"))
+              | .id) // empty'
+}
+
+focus_con_id() {
+    con=$1
+    result=$(swaymsg -r "fullscreen disable; [con_id=$con] focus; fullscreen enable") || return 1
+    printf '%s\n' "$result" | jq -e 'length > 0 and all(.[]; .success == true)' >/dev/null
+}
+
+case "$cmd" in
+    spawn)
+        id=${1:?missing card id}
+        title=${2:?missing card title}
+        shift 2
+        [ "${1:-}" = "--" ] && shift
+        [ "$#" -gt 0 ] || exit 2
+        exec foot --app-id="carddeck-card-$id" --title="$title" "$@"
+        ;;
+    focus)
+        id=${1:?missing card id}
+        con=$(find_by_app_id "carddeck-card-$id") || exit 1
+        [ -n "$con" ] || exit 1
+        focus_con_id "$con"
+        ;;
+    focus-launcher)
+        con=$(find_by_app_id "carddeck-launcher") || exit 1
+        [ -n "$con" ] || exit 1
+        focus_con_id "$con"
+        ;;
+    wait)
+        id=${1:?missing card id}
+        attempt=0
+        while [ "$attempt" -lt 30 ]; do
+            con=$(find_by_app_id "carddeck-card-$id") || exit 1
+            [ -n "$con" ] && exit 0
+            sleep 0.1
+            attempt=$((attempt + 1))
+        done
+        exit 1
+        ;;
+    ping)
+        swaymsg -t get_version >/dev/null 2>&1
+        ;;
+    *)
+        exit 2
+        ;;
+esac

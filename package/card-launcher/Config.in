@@ -1,0 +1,5 @@
+config BR2_PACKAGE_CARD_LAUNCHER
+	bool "card-launcher"
+	help
+	  Fullscreen CardDeck launcher, system monitor, and persistent
+	  card lifecycle manager (installs card-launcher and card-run).

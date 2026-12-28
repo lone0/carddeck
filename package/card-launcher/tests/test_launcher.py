@@ -1,0 +1,324 @@
+import os
+from pathlib import Path
+import pty
+import re
+import select
+import signal
+import subprocess
+import tempfile
+import termios
+import time
+import unittest
+
+
+PACKAGE = Path(__file__).resolve().parents[1]
+
+
+def wait_until(predicate, timeout=6.0, interval=0.05):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return
+        time.sleep(interval)
+    raise AssertionError("timed out waiting for condition")
+
+
+class LauncherTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tempdir = tempfile.TemporaryDirectory()
+        cls.launcher = Path(cls.tempdir.name) / "card-launcher"
+        cls.card_run = Path(cls.tempdir.name) / "card-run"
+        cls.metrics = Path(cls.tempdir.name) / "test-metrics"
+        flags = ["cc", "-std=c11", "-Wall", "-Wextra", "-Werror"]
+        subprocess.run(
+            flags + [str(PACKAGE / "src/card-launcher.c"), "-o", str(cls.launcher)],
+            check=True,
+        )
+        subprocess.run(
+            flags + [str(PACKAGE / "src/card-run.c"), "-o", str(cls.card_run)],
+            check=True,
+        )
+        subprocess.run(
+            flags + [str(PACKAGE / "tests/test_metrics.c"), "-o", str(cls.metrics)],
+            check=True,
+        )
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tempdir.cleanup()
+
+    def make_mock_wm(self, directory):
+        path = Path(directory)
+        wm = path / "carddeck-wm"
+        wm.write_text("""\
+#!/bin/sh
+cmd=$1
+shift
+case "$cmd" in
+    spawn)
+        id=$1
+        title=$2
+        shift 2
+        [ "${1:-}" = "--" ] && shift
+        printf 'spawn %s %s\\n' "$id" "$title" >> "$WM_LOG"
+        printf '%s\\n' "$$" > "$WM_PIDS/$id"
+        # Stay alive until killed or signalled via close-$id file
+        while [ ! -e "$WM_PIDS/close-$id" ]; do
+            sleep 0.05
+        done
+        exit 0
+        ;;
+    focus)
+        printf 'focus %s\\n' "$1" >> "$WM_LOG"
+        exit 0
+        ;;
+    focus-launcher)
+        printf 'focus-launcher\\n' >> "$WM_LOG"
+        exit 0
+        ;;
+    wait)
+        i=0
+        while [ "$i" -lt 40 ] && [ ! -e "$WM_PIDS/$1" ]; do
+            sleep 0.02
+            i=$((i + 1))
+        done
+        printf 'wait %s\\n' "$1" >> "$WM_LOG"
+        exit 0
+        ;;
+    ping)
+        [ ! -e "$WM_PIDS/wm-down" ]
+        ;;
+    *)
+        exit 2
+        ;;
+esac
+""")
+        wm.chmod(0o755)
+        pids = path / "pids"
+        pids.mkdir()
+        log = path / "wm.log"
+        state = path / "state"
+        sock = path / "launcher.sock"
+        env = dict(
+            os.environ,
+            PATH=str(path) + os.pathsep + os.environ["PATH"],
+            CARDDECK_STATE_DIR=str(state),
+            CARDDECK_SOCKET=str(sock),
+            CARDDECK_CARD_RUN=str(self.card_run),
+            CARDDECK_REAP_DEBOUNCE_MS="30",
+            WM_LOG=str(log),
+            WM_PIDS=str(pids),
+        )
+        return env, state, sock, log, pids
+
+    def test_metric_calculations(self):
+        subprocess.run([self.metrics], check=True)
+
+    def test_dashboard_updates_and_restores_cursor(self):
+        with tempfile.TemporaryDirectory() as directory:
+            env, _, _, _, _ = self.make_mock_wm(directory)
+            env["CARDDECK_NO_FACTORY_SEED"] = "1"
+            process = subprocess.Popen(
+                [self.launcher], stdout=subprocess.PIPE, env=env
+            )
+            output = bytearray()
+            try:
+                deadline = time.monotonic() + 6
+                while time.monotonic() < deadline:
+                    ready, _, _ = select.select([process.stdout], [], [], 0.5)
+                    if ready:
+                        output.extend(os.read(process.stdout.fileno(), 4096))
+                        if re.search(rb"\x1b\[7;14H\d+\.\d+%", output):
+                            break
+            finally:
+                process.terminate()
+                remaining, _ = process.communicate(timeout=5)
+                output.extend(remaining)
+            self.assertEqual(process.returncode, 0)
+            self.assertIn(b"CARD-DECK: LAUNCHER", output)
+            self.assertIn(b"Hardware :", output)
+            self.assertNotIn(b"Hostname :", output)
+            self.assertIn(b"Load avg", output)
+            self.assertRegex(output, rb"\x1b\[6;14H\d+\.\d+  \d+\.\d+  \d+\.\d+")
+            self.assertRegex(output, rb"\x1b\[7;14H\d+\.\d+%")
+            self.assertRegex(
+                output,
+                rb"\x1b\[8;14H\d+\.\d+% used \| \d+\.\d+ / \d+\.\d+ MiB free"
+                rb" \(\d+\.\d+ MiB available\)",
+            )
+            self.assertIn(b"\x1b[?25h", output)
+
+    def test_button_and_keyboard_dedup_btop_and_restore_terminal(self):
+        with tempfile.TemporaryDirectory() as directory:
+            env, state, _, log, pids = self.make_mock_wm(directory)
+            env["CARDDECK_NO_FACTORY_SEED"] = "1"
+            master, slave = pty.openpty()
+            original = termios.tcgetattr(slave)
+            process = subprocess.Popen(
+                [self.launcher], stdin=slave, stdout=slave, stderr=slave, env=env
+            )
+            output = bytearray()
+
+            def wait_for(predicate, timeout=5):
+                deadline = time.monotonic() + timeout
+                while time.monotonic() < deadline:
+                    ready, _, _ = select.select([master], [], [], 0.05)
+                    if ready:
+                        output.extend(os.read(master, 4096))
+                    if predicate():
+                        return
+                self.fail("timed out waiting for launcher")
+
+            def lines():
+                return log.read_text().splitlines() if log.exists() else []
+
+            try:
+                wait_for(lambda: b"\x1b[?1006h" in output)
+                self.assertIn(b"[ Open btop ]", output)
+                os.write(master, b"\x1b[<0;2;18M\x1b[<0;3;19M"
+                         b"\x1b[<0;3;18m\x1b[<64;3;18M")
+                time.sleep(0.2)
+                self.assertEqual(lines(), [])
+                os.write(master, b"\x1b[<0;15;")
+                time.sleep(2.2)
+                os.write(master, b"18M")
+                wait_for(lambda: "spawn 1 CardDeck-btop" in lines())
+                # Second activation with b key deduplicates via focus
+                os.write(master, b"b")
+                wait_for(lambda: "focus 1" in lines())
+                self.assertEqual(
+                    [l for l in lines() if l.startswith("spawn ")],
+                    ["spawn 1 CardDeck-btop"],
+                )
+            finally:
+                process.terminate()
+                process.wait(timeout=5)
+                for p in pids.iterdir():
+                    if p.name.isdigit():
+                        try:
+                            os.kill(int(p.read_text().strip()), signal.SIGTERM)
+                        except ProcessLookupError:
+                            pass
+                while select.select([master], [], [], 0)[0]:
+                    output.extend(os.read(master, 4096))
+                restored = termios.tcgetattr(slave)
+                os.close(master)
+                os.close(slave)
+            self.assertEqual(process.returncode, 0)
+            self.assertEqual(restored, original)
+            self.assertIn(b"\x1b[?1000l\x1b[?1006l", output)
+            # Deck persisted across SIGTERM reboot
+            self.assertEqual((state / "deck").read_text().splitlines(), ["1"])
+
+    def test_factory_seed_once_and_never_reseed_after_close(self):
+        with tempfile.TemporaryDirectory() as directory:
+            env, state, _, log, pids = self.make_mock_wm(directory)
+            # Boot 1 (fresh install): seeds CardDeck-TUI and focuses launcher
+            proc1 = subprocess.Popen(
+                [self.launcher], stdout=subprocess.DEVNULL, env=env
+            )
+            try:
+                wait_until(
+                    lambda: log.exists()
+                    and "focus-launcher" in log.read_text().splitlines()
+                )
+                self.assertIn("spawn 1 CardDeck-TUI", log.read_text().splitlines())
+                self.assertEqual((state / "deck").read_text().splitlines(), ["1"])
+                # User closes factory card
+                (pids / "close-1").touch()
+                wait_until(lambda: (state / "deck").read_text() == "")
+                self.assertFalse((state / "cards/1").exists())
+            finally:
+                proc1.terminate()
+                proc1.wait(timeout=5)
+
+            # Boot 2: deck exists (empty) -> must NOT re-seed factory card
+            log.unlink()
+            proc2 = subprocess.Popen(
+                [self.launcher], stdout=subprocess.DEVNULL, env=env
+            )
+            try:
+                time.sleep(0.3)
+                self.assertFalse(log.exists())
+                self.assertEqual((state / "deck").read_text(), "")
+            finally:
+                proc2.terminate()
+                proc2.wait(timeout=5)
+
+    def test_ipc_open_multi_card_order_reboot_restore_and_wm_down_safety(self):
+        with tempfile.TemporaryDirectory() as directory:
+            env, state, sock, log, pids = self.make_mock_wm(directory)
+            env["CARDDECK_NO_FACTORY_SEED"] = "1"
+            proc1 = subprocess.Popen(
+                [self.launcher], stdout=subprocess.DEVNULL, env=env
+            )
+            try:
+                wait_until(lambda: sock.exists())
+                subprocess.run(
+                    [self.launcher, "--open", "--singleton", "btop",
+                     "--title", "CardDeck-btop", "--", "btop"],
+                    env=env, check=True, timeout=5,
+                )
+                subprocess.run(
+                    [self.launcher, "--open", "--title", "CardDeck-Shell",
+                     "--cwd", "/tmp", "--", "/bin/sh", "-l"],
+                    env=env, check=True, timeout=5,
+                )
+                subprocess.run(
+                    [self.launcher, "--open", "--title", "CardDeck-Shell",
+                     "--cwd", "/", "--", "/bin/sh", "-l"],
+                    env=env, check=True, timeout=5,
+                )
+                wait_until(lambda: (state / "deck").exists()
+                           and (state / "deck").read_text().splitlines() == ["1", "2", "3"])
+                # Close card 2 intentionally while WM is alive
+                (pids / "close-2").touch()
+                wait_until(lambda: (state / "deck").read_text().splitlines() == ["1", "3"])
+                # Now simulate WM going down while card 3 exits -> must NOT drop card 3!
+                (pids / "wm-down").touch()
+                (pids / "close-3").touch()
+                time.sleep(0.2)
+                self.assertEqual((state / "deck").read_text().splitlines(), ["1", "3"])
+            finally:
+                proc1.terminate()
+                proc1.wait(timeout=5)
+                for p in pids.iterdir():
+                    if p.name.isdigit():
+                        try:
+                            os.kill(int(p.read_text().strip()), signal.SIGTERM)
+                        except ProcessLookupError:
+                            pass
+
+            # Reboot: clear ephemeral WM PID markers, restore cards 1 and 3 in exact order
+            for item in pids.iterdir():
+                item.unlink()
+            log.unlink()
+            proc2 = subprocess.Popen(
+                [self.launcher], stdout=subprocess.DEVNULL, env=env
+            )
+            try:
+                wait_until(
+                    lambda: log.exists()
+                    and "focus-launcher" in log.read_text().splitlines()
+                )
+                events = log.read_text().splitlines()
+                self.assertEqual(
+                    events,
+                    [
+                        "spawn 1 CardDeck-btop",
+                        "wait 1",
+                        "spawn 3 CardDeck-Shell",
+                        "wait 3",
+                        "focus-launcher",
+                    ],
+                )
+            finally:
+                proc2.terminate()
+                proc2.wait(timeout=5)
+                for p in pids.iterdir():
+                    if p.name.isdigit():
+                        try:
+                            os.kill(int(p.read_text().strip()), signal.SIGTERM)
+                        except ProcessLookupError:
+                            pass

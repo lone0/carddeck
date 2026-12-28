@@ -22,17 +22,19 @@ for text cards.
   - `board/carddeck/wayland/overlay/` — Wayland stack (`Sway`, `Foot`, `carddeck-osd`).
   - `board/carddeck/x11/overlay/` — X11 stack (`ratpoison`, `xterm`, `libinput`, `xclip` tmux hooks, `S42carddeck`, `.ebrc`).
   - `board/carddeck/<target>/` — target-specific overlays, kernel fragments, patches, and scripts.
-- `package/card-monitor/` contains the Buildroot package, C source, and tests
-  for the monitor card; `package/xclip/` provides upstream `xclip 0.13` for X11
+- `package/card-launcher/` contains the Buildroot package, C sources
+  (`card-launcher` and `card-run`), and tests for the launcher and persistent
+  card container; `package/xclip/` provides upstream `xclip 0.13` for X11
   clipboard support; `package/edbrowse/` + `package/quickjs-ng/` provide the
   zero-Mesa JS/DOM agent browser for non-Wayland targets.
 - `buildroot/` is the pinned upstream Buildroot `2026.11` submodule.
 
 Both display stacks provide `F8`/`F9` and `Alt+Tab`/`Alt+Shift+Tab` card
-switching, a 2-second card-switch OSD, and deterministic startup cards:
-Card #1 `CardDeck-Monitor` (`/usr/bin/card-monitor`) and Card #2 `CardDeck-TUI`
-(`tmux` session `carddeck`). Preserve the agent browser capability on each
-target (`Cog`/`WPE WebKit` on Wayland; `edbrowse`/`quickjs-ng` on zero-Mesa X11).
+switching, a 2-second card-switch OSD, and start `CardDeck-Launcher`
+(`/usr/bin/card-launcher`), which owns and restores all persistent cards
+(seeding `CardDeck-TUI` running `tmux` session `carddeck` on first boot).
+Preserve the agent browser capability on each target (`Cog`/`WPE WebKit` on
+Wayland; `edbrowse`/`quickjs-ng` on zero-Mesa X11).
 
 ## Extending CardDeck
 
@@ -51,6 +53,6 @@ target (`Cog`/`WPE WebKit` on Wayland; `edbrowse`/`quickjs-ng` on zero-Mesa X11)
   `buildroot/` submodule directly.
 - Use a separate Buildroot output directory per target. Never rebuild or
   overwrite a disk used by a running VM or device.
-- Run `python3 -m unittest discover -s package/card-monitor/tests` for monitor
-  changes. For target or overlay changes, validate defconfigs for affected
-  targets and verify hardware support on device before claiming it.
+- Run `python3 -m unittest discover -s package/card-launcher/tests` for launcher
+  and container changes. For target or overlay changes, validate defconfigs for
+  affected targets and verify hardware support on device before claiming it.

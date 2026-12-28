@@ -34,7 +34,7 @@ definekey top M-5 select 4
 # Show card list / close card / spawn new terminal card
 definekey top M-w windows
 definekey top M-q delete
-definekey top M-Return exec env LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 xterm -T CardDeck-Shell -e /bin/bash -l
+definekey top M-Return exec /usr/bin/card-launcher --open --title CardDeck-Shell -- /bin/bash -l
 
-# Startup cards: Card #1 = CardDeck-Monitor, Card #2 = CardDeck-TUI (tmux)
-exec env LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 sh -c 'xterm -T CardDeck-Monitor -e /usr/bin/card-monitor & i=0; while [ $i -lt 50 ] && ! ratpoison -c windows 2>/dev/null | grep -q CardDeck-Monitor; do sleep 0.1; i=$((i+1)); done; xterm -T CardDeck-TUI -e tmux -u new-session -A -s carddeck & i=0; while [ $i -lt 50 ] && ! ratpoison -c windows 2>/dev/null | grep -q CardDeck-TUI; do sleep 0.1; i=$((i+1)); done; ratpoison -c "select 0"'
+# Startup card: CardDeck-Launcher (manages & restores all persistent cards, including factory CardDeck-TUI)
+exec env LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 xterm -name carddeck-launcher -T CardDeck-Launcher -e /usr/bin/card-launcher

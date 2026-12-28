@@ -1,0 +1,64 @@
+#!/bin/sh
+set -eu
+
+cmd=${1:-}
+[ -n "$cmd" ] || exit 2
+shift
+
+DISPLAY=${DISPLAY:-:0.0}
+export DISPLAY
+
+find_by_resname() {
+    target=$1
+    windows=$(LC_ALL=C ratpoison -c "windows %n %a") || return 1
+    printf '%s\n' "$windows" | while IFS= read -r line; do
+        num=${line%% *}
+        resname=${line#* }
+        case "$num" in
+            ''|*[!0-9]*) continue ;;
+        esac
+        if [ "$resname" = "$target" ]; then
+            printf '%s\n' "$num"
+            return 0
+        fi
+    done
+}
+
+case "$cmd" in
+    spawn)
+        id=${1:?missing card id}
+        title=${2:?missing card title}
+        shift 2
+        [ "${1:-}" = "--" ] && shift
+        [ "$#" -gt 0 ] || exit 2
+        exec env LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 xterm -name "carddeck-card-$id" -T "$title" -e "$@"
+        ;;
+    focus)
+        id=${1:?missing card id}
+        num=$(find_by_resname "carddeck-card-$id") || exit 1
+        [ -n "$num" ] || exit 1
+        LC_ALL=C ratpoison -c "select $num" >/dev/null
+        ;;
+    focus-launcher)
+        num=$(find_by_resname "carddeck-launcher") || exit 1
+        [ -n "$num" ] || exit 1
+        LC_ALL=C ratpoison -c "select $num" >/dev/null
+        ;;
+    wait)
+        id=${1:?missing card id}
+        attempt=0
+        while [ "$attempt" -lt 30 ]; do
+            num=$(find_by_resname "carddeck-card-$id") || exit 1
+            [ -n "$num" ] && exit 0
+            sleep 0.1
+            attempt=$((attempt + 1))
+        done
+        exit 1
+        ;;
+    ping)
+        LC_ALL=C ratpoison -c version >/dev/null 2>&1
+        ;;
+    *)
+        exit 2
+        ;;
+esac

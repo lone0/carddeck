@@ -1,6 +1,6 @@
 menu "CardDeck packages"
 
-source "$BR2_EXTERNAL_CARDDECK_PATH/package/card-monitor/Config.in"
+source "$BR2_EXTERNAL_CARDDECK_PATH/package/card-launcher/Config.in"
 source "$BR2_EXTERNAL_CARDDECK_PATH/package/edbrowse/Config.in"
 source "$BR2_EXTERNAL_CARDDECK_PATH/package/gnu-unifont/Config.in"
 source "$BR2_EXTERNAL_CARDDECK_PATH/package/iosevka-term/Config.in"

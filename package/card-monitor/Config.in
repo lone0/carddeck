@@ -1,4 +1,0 @@
-config BR2_PACKAGE_CARD_MONITOR
-	bool "card-monitor"
-	help
-	  A terminal system monitor for CardDeck.

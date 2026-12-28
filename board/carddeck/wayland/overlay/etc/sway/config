@@ -14,10 +14,12 @@ bindsym $mod+1 workspace number 1
 bindsym $mod+2 workspace number 2
 bindsym $mod+3 workspace number 3
 bindsym $mod+q kill
-bindsym $mod+Return exec foot
+bindsym $mod+Return exec /usr/bin/card-launcher --open --title CardDeck-Shell -- /bin/sh -l
 bindsym $mod+Shift+f fullscreen toggle
 
 for_window [app_id="foot"] fullscreen enable
+for_window [app_id="carddeck-launcher"] fullscreen enable
+for_window [app_id="^carddeck-card-"] fullscreen enable
 
 bar {
     id carddeck_osd
@@ -36,5 +38,4 @@ bar {
 }
 
 exec /usr/bin/carddeck-osd
-exec foot --title=CardDeck-Monitor /usr/bin/card-monitor
-exec foot --title=CardDeck-TUI tmux new-session -A -s carddeck
+exec foot --app-id=carddeck-launcher --title=CardDeck-Launcher /usr/bin/card-launcher

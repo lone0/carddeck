@@ -12,6 +12,17 @@ The Wayland image includes a browser (`Cog` + `WPE WebKit`) for future AI-agent
 access to web pages; agent integration is not yet implemented. Cards remain
 text-based.
 
+### Persistent cards
+
+A **card** is a TUI app inside a fullscreen terminal launched and managed by
+`card-launcher` (e.g., the factory `CardDeck-TUI` `tmux` card, `[ Open btop ]` /
+`b`, and `Alt+Enter` shell cards). Open cards, their order, and their working
+directories are persisted under `/var/lib/carddeck/` and automatically restored
+in the background after reboot (keeping `CardDeck-Launcher` focused). If a TUI
+app crashes or fails to start, its card stays open with error output until you
+press `Enter` to restart or `Alt+Q` to close it. Windows opened directly by
+third-party CLI commands or AI agents are unmanaged windows, not cards.
+
 ## Terminal fonts
 
 Both Wayland (`foot`) and X11 (`xterm`) targets use **Terminus** at its native
@@ -84,10 +95,10 @@ make -C buildroot O="$PWD/output/qemu-x86_64" BR2_EXTERNAL="$PWD" carddeck_x86_6
 make -C buildroot O="$PWD/output/qemu-x86_64"
 ```
 
-Run the monitor's host-side tests with:
+Run the launcher and container host-side tests with:
 
 ```sh
-python3 -m unittest discover -s package/card-monitor/tests
+python3 -m unittest discover -s package/card-launcher/tests
 ```
 
 Rebuilding the filesystem image recreates `output/images/rootfs.ext2`; save
