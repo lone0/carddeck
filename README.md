@@ -19,10 +19,26 @@ The current target uses Terminus at its native 16-pixel bitmap size, with
 scalable Noto Sans Mono as a fallback for additional Latin characters and GNU
 Unifont as a bitmap fallback for Chinese, Japanese, Korean, and other text.
 For example, `cat /etc/motd` displays a multilingual welcome.
+The Rime image also includes Unifont's scalable version for the candidate
+popup, which cannot use the bitmap font.
 
 Unifont's included bitmap covers the Basic Multilingual Plane; it does not
 provide every supplementary character or locale-specific CJK glyph variant.
 Font coverage alone does not provide an input method for these languages.
+
+## Chinese input
+
+The x86-64 image includes Fcitx 5 with Rime's simplified Chinese pinyin
+schema. Press Ctrl+Space to switch between the US keyboard and Rime. Rime may
+take some time to deploy its dictionary on first use; Shift switches its
+Chinese and ASCII modes.
+
+Rime stores learned words and its deployed data under
+`/root/.local/share/fcitx5/rime` on the persistent data disk. Fcitx is built
+with both Wayland and X11 support. XIM input has been
+tested under XWayland. A standalone Xvfb test also opened an XIM context with
+Fcitx, but complete text entry in a native X11 session has not yet been
+tested. The GTK and Qt input modules are not included.
 
 ## Hardware targets
 
@@ -95,8 +111,9 @@ make -C buildroot O="$PWD/output"
 Run the monitor's host-side tests with
 `python3 -m unittest discover -s package/card-monitor/tests`.
 
-Rebuilding the filesystem image recreates `output/images/rootfs.ext2`; save
-guest data and shut down QEMU before doing so. Run the image with
+Rebuilding the filesystem image recreates `output/images/rootfs.ext2`; shut
+down QEMU before doing so and back up any data stored outside the persistent
+locations described below. Run the image with
 `board/carddeck/qemu-x86_64/run-qemu.sh`. The launcher uses KVM and defaults to
 the QEMU binary and modules under `host-qemu/`, which are not included in the
 repository. It requests a 1024×768 display and disables QEMU's zoom-to-fit;
@@ -106,3 +123,27 @@ from a different directory without changing the default disk:
 ```sh
 CARDDECK_IMAGE_DIR="$PWD/output/<target>/images" board/carddeck/qemu-x86_64/run-qemu.sh
 ```
+
+### Persistent data
+
+On first use, set `CARDDECK_CREATE_DATA_DISK=1` when launching QEMU to create
+a separate 1 GiB ext4 data disk at `data/qemu-x86_64.ext4`. Later boots and
+image upgrades reuse it; a missing disk is not silently recreated.
+
+```sh
+CARDDECK_CREATE_DATA_DISK=1 board/carddeck/qemu-x86_64/run-qemu.sh
+```
+
+Set `CARDDECK_DATA_DISK` to use a different file; an existing disk must have
+the ext4 label `carddeck-data`. The launcher requires host `blkid`, and disk
+creation also requires `mke2fs` and `truncate`. It never formats an existing
+file. Shut down the guest before copying or backing up its data disk.
+
+The disk holds `/root`, `/home`, and `/var/lib`, including normal per-user
+settings and application service data. These directories are initialized from
+the system image once; upgrades do not automatically add new image defaults
+to an existing data disk, so packages must handle their own initialization
+or migration. Files written elsewhere, including changes under
+`/etc`, remain on the replaceable root disk and are not preserved by upgrades;
+applications using other paths need explicit persistent storage. The data disk
+is required at boot: a mount failure must not silently use temporary storage.

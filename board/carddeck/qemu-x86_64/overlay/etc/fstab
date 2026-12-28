@@ -1,0 +1,5 @@
+/dev/root / auto rw 0 1
+LABEL=carddeck-data /persist ext4 defaults,x-systemd.device-timeout=15s 0 2
+/persist/root /root none bind,x-systemd.requires=carddeck-data-init.service 0 0
+/persist/home /home none bind,x-systemd.requires=carddeck-data-init.service 0 0
+/persist/var-lib /var/lib none bind,x-systemd.requires=carddeck-data-init.service 0 0

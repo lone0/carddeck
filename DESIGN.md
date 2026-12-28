@@ -61,6 +61,21 @@ lacks. Noto Sans Mono adds broad Latin coverage in a compact scalable font.
 Glyph coverage does not provide an input method, and the included Unifont does
 not supply every regional CJK variant.
 
+## Input methods
+
+**Decision:** The x86-64 target uses Fcitx 5 with Rime and a simplified Chinese
+pinyin schema. Fcitx has both its Wayland and X11 frontends enabled, and Sway
+has XWayland enabled. Its small candidate popup supports text entry without
+replacing the fullscreen cards. The Rime image includes scalable Unifont for
+the popup because Pango cannot render the bitmap fallback.
+
+**Reason:** Foot uses Wayland text input while X11 support keeps the input
+method usable with X11 applications and potential future X11 sessions. Rime's
+per-user data is writable and must be preserved separately from image rebuilds.
+XIM input works under XWayland. A standalone Xvfb test opened an XIM context,
+but complete native X11 text entry still requires testing. GTK and Qt input
+modules are not included.
+
 ## Buildroot integration and hardware
 
 **Decision:** CardDeck is a Buildroot external tree, with upstream Buildroot
@@ -120,6 +135,17 @@ VM, and guest data must be preserved before regenerating an image.
 **Reason:** Buildroot recreates the filesystem image, so rebuilding an active
 disk can corrupt or erase guest data. Check each target's launcher or flashing
 procedure before rebuilding or writing an image.
+
+**Decision:** The QEMU target keeps `/root`, `/home`, and `/var/lib` on a
+separate data disk, initialized once and mounted before services start. The
+launcher creates a disk only when explicitly requested and only if it does not
+exist. A missing or unmountable disk is a failure rather than a silent fallback
+to the system image.
+
+**Reason:** Per-user settings, learned words, and service state survive
+replacement of the root image without hiding updated system files. This is not
+a blanket overlay: `/etc` and application data written outside these locations
+need explicit upgrade handling. Other targets need their own storage layout.
 
 ## Browser capability for AI agents
 

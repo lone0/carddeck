@@ -1,0 +1,20 @@
+From: Copilot <223556219+Copilot@users.noreply.github.com>
+Subject: [PATCH] Find Fcitx compiler settings via its CMake package
+
+The installed target prefix is not a host path during cross-compilation.
+Use the directory found by find_package instead.
+
+Upstream: Not submitted
+Signed-off-by: Copilot <223556219+Copilot@users.noreply.github.com>
+
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -39,7 +39,7 @@ set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib")
+ set(CMAKE_LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+ set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+ 
+-include("${FCITX_INSTALL_CMAKECONFIG_DIR}/Fcitx5Utils/Fcitx5CompilerSettings.cmake")
++include("${Fcitx5Utils_DIR}/Fcitx5CompilerSettings.cmake")
+ 
+ add_subdirectory(po)
+ add_subdirectory(src)

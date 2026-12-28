@@ -16,4 +16,13 @@ define GNU_UNIFONT_INSTALL_TARGET_CMDS
 		$(TARGET_DIR)/usr/share/fonts/unifont/unifont.pcf.gz
 endef
 
+ifeq ($(BR2_PACKAGE_CARDDECK_RIME),y)
+define GNU_UNIFONT_INSTALL_SCALABLE
+	$(INSTALL) -D -m 0644 \
+		$(@D)/font/precompiled/unifont-$(GNU_UNIFONT_VERSION).otf \
+		$(TARGET_DIR)/usr/share/fonts/unifont/unifont.otf
+endef
+GNU_UNIFONT_POST_INSTALL_TARGET_HOOKS += GNU_UNIFONT_INSTALL_SCALABLE
+endif
+
 $(eval $(generic-package))

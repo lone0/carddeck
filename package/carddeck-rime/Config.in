@@ -1,0 +1,20 @@
+config BR2_PACKAGE_CARDDECK_RIME
+	bool "CardDeck Rime pinyin data and profile"
+	depends on BR2_PACKAGE_XORG7
+	depends on BR2_PACKAGE_SYSTEMD
+	depends on BR2_PACKAGE_HOST_RUSTC_TARGET_ARCH_SUPPORTS
+	depends on BR2_INSTALL_LIBSTDCPP && BR2_USE_WCHAR
+	depends on BR2_TOOLCHAIN_HAS_THREADS && BR2_USE_MMU
+	depends on BR2_TOOLCHAIN_HAS_SYNC_4
+	depends on BR2_TOOLCHAIN_GCC_AT_LEAST_10
+	depends on !BR2_STATIC_LIBS
+	select BR2_PACKAGE_WAYLAND
+	select BR2_PACKAGE_FCITX5
+	select BR2_PACKAGE_FCITX5_X11
+	select BR2_PACKAGE_FCITX5_WAYLAND
+	select BR2_PACKAGE_FCITX5_RIME
+	select BR2_PACKAGE_GNU_UNIFONT
+	select BR2_PACKAGE_RIME_DATA
+	help
+	  Select Fcitx, its Wayland and X11 frontends, the Rime engine,
+	  and CardDeck's simplified Chinese pinyin data.

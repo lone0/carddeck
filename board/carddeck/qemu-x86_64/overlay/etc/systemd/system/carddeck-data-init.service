@@ -1,0 +1,11 @@
+[Unit]
+Description=Initialize CardDeck persistent data
+DefaultDependencies=no
+Requires=persist.mount
+After=persist.mount
+Before=local-fs.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh /usr/libexec/carddeck-data-init

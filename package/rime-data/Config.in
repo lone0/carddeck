@@ -1,0 +1,6 @@
+config BR2_PACKAGE_RIME_DATA
+	bool "Rime simplified pinyin data"
+	help
+	  Rime prelude, essay, simplified pinyin and stroke data.
+
+	  https://github.com/rime

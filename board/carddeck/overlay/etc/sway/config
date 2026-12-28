@@ -37,5 +37,6 @@ bar {
 }
 
 exec /usr/bin/carddeck-osd
+exec sh -c 'test ! -x /usr/bin/fcitx5 || exec fcitx5'
 exec foot --title=CardDeck-TUI tmux new-session -A -s carddeck
 exec foot --title=CardDeck-Monitor /usr/bin/card-monitor
