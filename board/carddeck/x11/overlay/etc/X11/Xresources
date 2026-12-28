@@ -3,6 +3,8 @@ XTerm*utf8: 1
 XTerm*utf8Fonts: 1
 XTerm*locale: true
 XTerm*cjkWidth: false
+XTerm*inputMethod: fcitx
+XTerm*preeditType: OverTheSpot,Root
 XTerm*faceName: Terminus:pixelsize=16
 XTerm*faceNameDoublesize: Unifont:pixelsize=16
 XTerm*scaleHeight: 1.15

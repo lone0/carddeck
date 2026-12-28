@@ -1,0 +1,31 @@
+From: Copilot <223556219+Copilot@users.noreply.github.com>
+Subject: [PATCH] classicui: support librsvg before 2.52
+
+The intrinsic-size-in-pixels API was added in librsvg 2.52. Use the
+older dimensions API when building against earlier librsvg versions.
+
+Upstream: Not submitted
+Signed-off-by: Copilot <223556219+Copilot@users.noreply.github.com>
+
+--- a/src/ui/classic/theme.cpp
++++ b/src/ui/classic/theme.cpp
+@@ -239,11 +239,19 @@
+ std::optional<std::pair<int, int>> svgSize(RsvgHandle *svg) {
++#if LIBRSVG_CHECK_VERSION(2, 52, 0)
+     double w = 0;
+     double h = 0;
+     if (rsvg_handle_get_intrinsic_size_in_pixels(svg, &w, &h)) {
+         int width = std::max(1, static_cast<int>(std::ceil(w)));
+         int height = std::max(1, static_cast<int>(std::ceil(h)));
+         return std::make_pair(width, height);
+     }
++#else
++    RsvgDimensionData dimensions{};
++    rsvg_handle_get_dimensions(svg, &dimensions);
++    if (dimensions.width > 0 && dimensions.height > 0) {
++        return std::make_pair(dimensions.width, dimensions.height);
++    }
++#endif
+     return std::nullopt;
+ }
+ 

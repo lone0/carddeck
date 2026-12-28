@@ -1,0 +1,8 @@
+config BR2_PACKAGE_FCITX5_RIME
+	bool "Fcitx 5 Rime engine"
+	depends on BR2_PACKAGE_FCITX5
+	select BR2_PACKAGE_LIBRIME
+	help
+	  Fcitx 5 integration for the Rime input method engine.
+
+	  https://github.com/fcitx/fcitx5-rime

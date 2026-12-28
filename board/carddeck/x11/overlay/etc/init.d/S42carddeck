@@ -1,5 +1,7 @@
 #!/bin/sh
 PIDFILE=/var/run/carddeck.pid
+FCITX_PIDFILE=/var/run/carddeck-fcitx5.pid
+DBUS_PIDFILE=/var/run/carddeck-dbus.pid
 case "$1" in
   start)
     printf "Starting Card Deck (ratpoison + xterm + tmux): "
@@ -12,18 +14,50 @@ case "$1" in
     export HOME=/root
     export USER=root
     export TERM=xterm-256color
-    export LC_ALL=C
+    export XDG_RUNTIME_DIR=/run/user/0
+    export XMODIFIERS=@im=fcitx
+    if [ -r /usr/share/X11/locale/en_US.UTF-8/Compose ]; then
+        export XCOMPOSEFILE=/usr/share/X11/locale/en_US.UTF-8/Compose
+    fi
     export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+    mkdir -p "$XDG_RUNTIME_DIR"
+    chmod 0700 "$XDG_RUNTIME_DIR"
+    if [ -x /usr/bin/dbus-daemon ]; then
+        mkdir -p /var/lib/dbus
+        [ -x /usr/bin/dbus-uuidgen ] && dbus-uuidgen --ensure 2>/dev/null || true
+        rm -f "$XDG_RUNTIME_DIR/bus"
+        export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+        dbus-daemon --session --address="$DBUS_SESSION_BUS_ADDRESS" --fork --nopidfile --print-pid=1 > "$DBUS_PIDFILE" 2>/dev/null || true
+    fi
     [ -x /usr/bin/fc-cache ] && fc-cache -s 2>/dev/null
     [ -f /etc/X11/Xresources ] && xrdb -load /etc/X11/Xresources 2>/dev/null
     xsetroot -solid "#0d1117" 2>/dev/null
-    start-stop-daemon -S -q -b -m -p $PIDFILE --exec /usr/bin/ratpoison -- -f /etc/ratpoisonrc
+    if [ -x /usr/bin/fcitx5 ]; then
+        LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 \
+            start-stop-daemon -S -q -b -m -p "$FCITX_PIDFILE" --exec /usr/bin/fcitx5 -- -r
+        if [ -x /usr/bin/fcitx5-remote ]; then
+            i=0
+            while [ "$i" -lt 25 ]; do
+                status=$(fcitx5-remote 2>/dev/null || echo 0)
+                [ "$status" = "1" ] || [ "$status" = "2" ] && break
+                sleep 0.2
+                i=$((i + 1))
+            done
+        fi
+    fi
+    export LC_ALL=C
+    start-stop-daemon -S -q -b -m -p "$PIDFILE" --exec /usr/bin/ratpoison -- -f /etc/ratpoisonrc
     echo "OK"
     ;;
   stop)
     printf "Stopping Card Deck: "
-    start-stop-daemon -K -q -p $PIDFILE 2>/dev/null || killall ratpoison 2>/dev/null || true
+    start-stop-daemon -K -q -p "$PIDFILE" 2>/dev/null || killall ratpoison 2>/dev/null || true
     killall xterm 2>/dev/null || true
+    start-stop-daemon -K -q -p "$FCITX_PIDFILE" 2>/dev/null || killall fcitx5 2>/dev/null || true
+    if [ -f "$DBUS_PIDFILE" ]; then
+        start-stop-daemon -K -q -p "$DBUS_PIDFILE" 2>/dev/null || true
+        rm -f "$DBUS_PIDFILE" /run/user/0/bus
+    fi
     echo "OK"
     ;;
   restart)

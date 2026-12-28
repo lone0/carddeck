@@ -1,0 +1,11 @@
+#!/bin/sh
+set -eu
+
+if [ ! -f /persist/.carddeck-initialized ]; then
+    mkdir -p /persist/root /persist/home /persist/var-lib
+    chmod 0700 /persist/root
+    cp -an /root/. /persist/root/
+    cp -an /home/. /persist/home/
+    cp -an /var/lib/. /persist/var-lib/
+    touch /persist/.carddeck-initialized
+fi

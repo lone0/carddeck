@@ -1,0 +1,84 @@
+From: Zhen XIN <lone.zen6@gmail.com>
+Subject: [PATCH] classicui: allow building without librsvg
+
+librsvg requires Rust, which is unavailable on some targets (such as
+mips64el Loongson-2F). Add an ENABLE_LIBRSVG option (default ON) so
+classicui can still render Cairo/Pango candidate popups when librsvg
+is disabled.
+
+Upstream: Not submitted
+
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -44,6 +44,7 @@ option(BUILD_SHARED_LIBS "Build library as shared libs" On)
+ option(ENABLE_DL "Enable dynamic loading addons" On)
+ option(USE_SYSTEM_YOGA "Use system installed yoga library" Off)
+ option(USE_SYSTEM_PLASMA_WAYLAND_PROTOCOLS "Use system installed plasma protocols" On)
++option(ENABLE_LIBRSVG "Enable SVG theme images via librsvg" On)
+ set(NO_PREEDIT_APPS "wps.*,wpp.*,et.*" CACHE STRING "Disable preedit for following app by default.")
+ set(EVENT_LOOP_BACKEND "auto" CACHE STRING "Set the underlying event loop implementation, valid values are auto,systemd,libuv,none")
+ 
+@@ -168,7 +169,9 @@ if (ENABLE_X11 OR ENABLE_WAYLAND)
+     pkg_check_modules(Cairo REQUIRED IMPORTED_TARGET cairo)
+     pkg_check_modules(Pango REQUIRED IMPORTED_TARGET pango pangocairo)
+     pkg_check_modules(GdkPixbuf REQUIRED IMPORTED_TARGET gdk-pixbuf-2.0)
+-    pkg_check_modules(Rsvg REQUIRED IMPORTED_TARGET librsvg-2.0)
++    if (ENABLE_LIBRSVG)
++        pkg_check_modules(Rsvg REQUIRED IMPORTED_TARGET librsvg-2.0)
++    endif()
+     # Required for fd based imaging loading and put int gdk pixbuf
+     pkg_check_modules(GioUnix REQUIRED IMPORTED_TARGET gio-unix-2.0)
+     if (USE_SYSTEM_YOGA)
+--- a/src/ui/classic/CMakeLists.txt
++++ b/src/ui/classic/CMakeLists.txt
+@@ -44,12 +44,17 @@ endif()
+ target_link_libraries(classicui
+     Fcitx5::Core
+     PkgConfig::Cairo PkgConfig::Pango
+-    PkgConfig::GdkPixbuf PkgConfig::Rsvg PkgConfig::GioUnix
++    PkgConfig::GdkPixbuf PkgConfig::GioUnix
+     Fcitx5::Module::NotificationItem
+     ${YOGA_TARGET}
+     ${CLASSICUI_LIBS}
+    )
+ 
++if (ENABLE_LIBRSVG)
++    target_compile_definitions(classicui PRIVATE -DFCITX_ENABLE_LIBRSVG)
++    target_link_libraries(classicui PkgConfig::Rsvg)
++endif()
++
+ install(TARGETS classicui DESTINATION "${FCITX_INSTALL_ADDONDIR}")
+ configure_file(classicui.conf.in.in classicui.conf.in @ONLY)
+ fcitx5_translate_desktop_file(${CMAKE_CURRENT_BINARY_DIR}/classicui.conf.in classicui.conf)
+--- a/src/ui/classic/theme.cpp
++++ b/src/ui/classic/theme.cpp
+@@ -28,7 +28,9 @@
+ #include <gio/gunixinputstream.h>
+ #include <glib.h>
+ #include <glibconfig.h>
++#ifdef FCITX_ENABLE_LIBRSVG
+ #include <librsvg/rsvg.h>
++#endif
+ #include <pango/pango-font.h>
+ #include <pango/pango-fontmap.h>
+ #include <pango/pango-layout.h>
+@@ -236,6 +238,7 @@ ThemeImage::Pixmap loadImage(UnixFD &file) {
+     return pixBufToPixmap(image.get());
+ }
+ 
++#ifdef FCITX_ENABLE_LIBRSVG
+ std::optional<std::pair<int, int>> svgSize(RsvgHandle *svg) {
+ #if LIBRSVG_CHECK_VERSION(2, 52, 0)
+     double w = 0;
+@@ -307,6 +310,11 @@ std::optional<ThemeImage::Svg> loadSvg(UnixFD &file) {
+     }
+     return svg;
+ }
++#else
++std::optional<ThemeImage::Svg> loadSvg(UnixFD &) {
++    return std::nullopt;
++}
++#endif
+ 
+ bool isSvgPath(const std::filesystem::path &path) {
+     return path.extension() == ".svg" || path.extension() == ".svgz";

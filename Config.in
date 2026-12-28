@@ -1,12 +1,22 @@
 menu "CardDeck packages"
 
 source "$BR2_EXTERNAL_CARDDECK_PATH/package/card-launcher/Config.in"
+source "$BR2_EXTERNAL_CARDDECK_PATH/package/carddeck-ecm/Config.in"
+source "$BR2_EXTERNAL_CARDDECK_PATH/package/carddeck-rime/Config.in"
 source "$BR2_EXTERNAL_CARDDECK_PATH/package/edbrowse/Config.in"
+source "$BR2_EXTERNAL_CARDDECK_PATH/package/fcitx5/Config.in"
+source "$BR2_EXTERNAL_CARDDECK_PATH/package/fcitx5-rime/Config.in"
 source "$BR2_EXTERNAL_CARDDECK_PATH/package/gnu-unifont/Config.in"
 source "$BR2_EXTERNAL_CARDDECK_PATH/package/iosevka-term/Config.in"
+source "$BR2_EXTERNAL_CARDDECK_PATH/package/iso-codes/Config.in"
+source "$BR2_EXTERNAL_CARDDECK_PATH/package/librime/Config.in"
+source "$BR2_EXTERNAL_CARDDECK_PATH/package/marisa-trie/Config.in"
 source "$BR2_EXTERNAL_CARDDECK_PATH/package/noto-sans-mono/Config.in"
+source "$BR2_EXTERNAL_CARDDECK_PATH/package/opencc/Config.in"
 source "$BR2_EXTERNAL_CARDDECK_PATH/package/quickjs-ng/Config.in"
+source "$BR2_EXTERNAL_CARDDECK_PATH/package/rime-data/Config.in"
 source "$BR2_EXTERNAL_CARDDECK_PATH/package/terminus-font/Config.in"
+source "$BR2_EXTERNAL_CARDDECK_PATH/package/xcb-imdkit/Config.in"
 source "$BR2_EXTERNAL_CARDDECK_PATH/package/xclip/Config.in"
 
 endmenu

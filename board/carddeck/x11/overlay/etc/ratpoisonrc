@@ -37,4 +37,4 @@ definekey top M-q delete
 definekey top M-Return exec /usr/bin/card-launcher --open --title CardDeck-Shell -- /bin/bash -l
 
 # Startup card: CardDeck-Launcher (manages & restores all persistent cards, including factory CardDeck-TUI)
-exec env LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 xterm -name carddeck-launcher -T CardDeck-Launcher -e /usr/bin/card-launcher
+exec env LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 XMODIFIERS=@im=fcitx xterm -name carddeck-launcher -T CardDeck-Launcher -e /usr/bin/card-launcher

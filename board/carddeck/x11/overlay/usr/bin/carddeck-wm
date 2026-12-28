@@ -31,6 +31,10 @@ case "$cmd" in
         shift 2
         [ "${1:-}" = "--" ] && shift
         [ "$#" -gt 0 ] || exit 2
+        export XMODIFIERS=${XMODIFIERS:-@im=fcitx}
+        if [ -z "${XCOMPOSEFILE:-}" ] && [ -r /usr/share/X11/locale/en_US.UTF-8/Compose ]; then
+            export XCOMPOSEFILE=/usr/share/X11/locale/en_US.UTF-8/Compose
+        fi
         exec env LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 xterm -name "carddeck-card-$id" -T "$title" -e "$@"
         ;;
     focus)

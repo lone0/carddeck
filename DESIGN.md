@@ -149,9 +149,33 @@ for CJK glyphs without shifting `tmux` pane borders. Because Terminus has
 descent, `foot` uses `line-height=20px` and `xterm` sets `scaleHeight: 1.15`
 (~18–19 px rows, `127x31` cells on the YeeLoong's 1024x600 LCD) so tall CJK
 strokes are never clipped while bitmaps remain 1:1 unscaled. Noto Sans Mono
-adds broad Latin coverage in a compact scalable font. Glyph coverage does not
-provide an input method, and Unifont covers the Basic Multilingual Plane rather
-than every regional CJK variant.
+adds broad Latin coverage in a compact scalable font. Unifont covers the Basic
+Multilingual Plane rather than every regional CJK variant; when Rime is enabled,
+scalable `unifont.otf` is also installed so Pango can render the Fcitx 5
+candidate popup.
+
+## Input methods
+
+**Decision:** Both Wayland (`qemu-x86_64`) and X11 (`yeeloong-8089`) targets
+enable `BR2_PACKAGE_CARDDECK_RIME`, which installs **Fcitx 5** (`5.1.25`),
+**Rime** (`librime 1.19.0`, `fcitx5-rime 5.1.17`), OpenCC (`1.4.2`), and the
+simplified Chinese pinyin schema (`pinyin_simp`), with a shared default profile
+(`/etc/xdg/fcitx5/profile`: `keyboard-us` + `rime`).
+- **Wayland (`qemu-x86_64`):** Enables both Wayland and X11 frontends (with
+  XWayland in Sway), uses `systemd` as the Fcitx event loop backend and
+  `librsvg` for SVG theme assets, and starts `fcitx5` inside `dbus-run-session`
+  from `sway/config`.
+- **X11 (`yeeloong-8089`):** Enables the X11 frontend (`xcb-imdkit` XIM) with
+  zero Wayland/Mesa/Rust/systemd dependencies by selecting the `libuv` event
+  loop + `libdbus` and disabling optional `librsvg` (`ENABLE_LIBRSVG=OFF`,
+  rendering candidate popups via Cairo/Pango). `S42carddeck` starts a session
+  `dbus-daemon` (`/run/user/0/bus`) and `fcitx5` before `ratpoison` and exports
+  `XMODIFIERS=@im=fcitx` and `XCOMPOSEFILE` to all `xterm` cards.
+
+**Reason:** One shared Fcitx 5 + Rime stack works identically on Wayland
+text-input (`foot`) and native X11 XIM (`xterm`) without pulling systemd,
+Wayland, Mesa, or Rust onto legacy 2D MIPS64 hardware. GTK and Qt input
+modules are not included.
 
 ## Card launcher and persistent cards
 
@@ -211,7 +235,12 @@ locale-related exits.
 
 **Decision:** Each target builds into its own Buildroot output directory, and
 hardware deployment preserves existing OS partitions (e.g., YeeLoong Cocreate
-Debian 5.0 remains PMON `default 0`).
+Debian 5.0 remains in PMON boot menu). On QEMU (`qemu-x86_64`), `/root`,
+`/home`, and `/var/lib` live on a separate ext4 data disk (`LABEL=carddeck-data`)
+initialized once by `carddeck-data-init.service` so persistent cards, Rime user
+dictionaries, and settings survive root image rebuilds.
 
 **Reason:** Rebuilding or flashing an active filesystem can corrupt or erase
-existing OS data.
+existing OS data, and separating guest data on QEMU preserves Rime learned
+words and `/var/lib/carddeck` state across rootfs replacements without hiding
+upgraded system files.

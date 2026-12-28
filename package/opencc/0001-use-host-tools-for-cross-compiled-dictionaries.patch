@@ -1,0 +1,55 @@
+From: CardDeck <carddeck@example.invalid>
+Subject: [PATCH] Allow host tools when cross-compiling dictionaries
+
+Dictionary generation runs binaries during the build. Allow cross builds to
+use a separately built native OpenCC without changing normal native builds.
+
+Upstream: Not submitted
+Signed-off-by: Copilot <223556219+Copilot@users.noreply.github.com>
+
+--- a/data/CMakeLists.txt
++++ b/data/CMakeLists.txt
+@@ -6,6 +6,16 @@ find_package(Python3 REQUIRED COMPONENTS Interpreter)
+ 
+ set(OPENCC_DICT_BIN opencc_dict)
+ set(OPENCC_BIN opencc)
++if(OPENCC_HOST_DICT)
++  set(OPENCC_DICT_EXECUTABLE "${OPENCC_HOST_DICT}")
++else()
++  set(OPENCC_DICT_EXECUTABLE "$<TARGET_FILE:${OPENCC_DICT_BIN}>")
++endif()
++if(OPENCC_HOST_OPENCC)
++  set(OPENCC_EXECUTABLE "${OPENCC_HOST_OPENCC}")
++else()
++  set(OPENCC_EXECUTABLE "$<TARGET_FILE:${OPENCC_BIN}>")
++endif()
+ set(DICT_REVERSE_BIN "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/scripts/reverse.py")
+ set(DICT_EXTRACT_TOFU_RISK_BIN "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/scripts/extract_tofu_risk.py")
+ set(DICT_GENERATE_ST_PHRASES_BIN "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/scripts/generate_st_phrases_from_regional_phrases.py")
+@@ -102,7 +112,7 @@ set(
+     --input ${DICT_DIR}/HKPhrases.txt
+     --input ${DICT_DIR}/TWPhrases.txt
+     --output STPhrases_GeneratedFromRegionalPhrases.txt
+-    --opencc $<TARGET_FILE:${OPENCC_BIN}>
++    --opencc ${OPENCC_EXECUTABLE}
+     --config ${CMAKE_CURRENT_SOURCE_DIR}/config/t2s.json
+     --dict-dir ${DICT_GENERATED_DIR}
+ )
+@@ -194,7 +204,7 @@ foreach(DICT ${DICTS})
+     COMMENT
+       "Building ${DICT}.ocd2"
+     COMMAND
+-      ${OPENCC_DICT_BIN}
++      ${OPENCC_DICT_EXECUTABLE}
+         --input ${DICT_${DICT}_INPUT}
+         --output ${DICT}.ocd2
+         --from text
+@@ -238,7 +248,7 @@ if(OPENCC_DICT_FORMAT STREQUAL "ocd")
+       COMMENT
+         "Building ${DICT}.ocd"
+       COMMAND
+-        ${OPENCC_DICT_BIN}
++        ${OPENCC_DICT_EXECUTABLE}
+           --input ${DICT_${DICT}_INPUT}
+           --output ${DICT}.ocd
+           --from text

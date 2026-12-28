@@ -1,0 +1,12 @@
+config BR2_PACKAGE_XCB_IMDKIT
+	bool "xcb-imdkit"
+	depends on BR2_INSTALL_LIBSTDCPP
+	depends on BR2_TOOLCHAIN_GCC_AT_LEAST_10
+	select BR2_PACKAGE_CARDDECK_ECM
+	select BR2_PACKAGE_LIBXCB
+	select BR2_PACKAGE_XCB_UTIL
+	select BR2_PACKAGE_XCB_UTIL_KEYSYMS
+	help
+	  XCB input method development kit for XIM.
+
+	  https://github.com/fcitx/xcb-imdkit
