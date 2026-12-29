@@ -23,6 +23,15 @@ app crashes or fails to start, its card stays open with error output until you
 press `Enter` to restart or `Alt+Q` to close it. Windows opened directly by
 third-party CLI commands or AI agents are unmanaged windows, not cards.
 
+### Runtime self-service CLI & agent skill
+
+Every CardDeck image ships `/usr/bin/carddeck` (`carddeck info [--json]`,
+`carddeck cards`, `carddeck im`, `carddeck reload`, `carddeck docs`) and a
+concise system skill at `/usr/share/carddeck/skill/SKILL.md` (linked at
+`~/.agents/skills/carddeck`) so users and any AI agent they run on the machine
+can inspect the active stack and customize `~/.bashrc`, `~/.Xresources`, or
+`~/.config/sway/local.conf` without editing system defaults.
+
 ## Terminal fonts
 
 Both Wayland (`foot`) and X11 (`xterm`) targets use **Terminus** at its native

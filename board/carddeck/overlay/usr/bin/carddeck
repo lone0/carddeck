@@ -1,0 +1,185 @@
+#!/bin/sh
+set -eu
+
+STATE_DIR=${CARDDECK_STATE_DIR:-/var/lib/carddeck}
+SKILL_DIR=${CARDDECK_SKILL_DIR:-/usr/share/carddeck/skill}
+
+detect_stack() {
+    if [ -n "${WAYLAND_DISPLAY:-}" ] || [ -x /usr/bin/sway ]; then
+        if [ -n "${WAYLAND_DISPLAY:-}" ] || [ ! -x /usr/bin/ratpoison ]; then
+            printf 'wayland'
+            return
+        fi
+    fi
+    if [ -n "${DISPLAY:-}" ] || [ -x /usr/bin/ratpoison ]; then
+        printf 'x11'
+        return
+    fi
+    printf 'unknown'
+}
+
+json_escape() {
+    printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'
+}
+
+cmd_info() {
+    stack=$(detect_stack)
+    arch=$(uname -m)
+    kernel=$(uname -r)
+    shell_bin=${SHELL:-/bin/sh}
+    [ -x /bin/bash ] && default_shell=/bin/bash || default_shell=/bin/sh
+
+    if [ "$stack" = "wayland" ]; then
+        wm=sway
+        terminal=foot
+        wm_override="~/.config/sway/local.conf"
+        term_override="~/.config/foot/foot.ini"
+    elif [ "$stack" = "x11" ]; then
+        wm=ratpoison
+        terminal=xterm
+        wm_override="~/.ratpoisonrc"
+        term_override="~/.Xresources"
+    else
+        wm=unknown
+        terminal=unknown
+        wm_override=""
+        term_override=""
+    fi
+
+    cards_count=0
+    if [ -r "$STATE_DIR/deck" ]; then
+        cards_count=$(grep -c '^[0-9][0-9]*$' "$STATE_DIR/deck" 2>/dev/null || true)
+    fi
+
+    im_name=none
+    if command -v fcitx5-remote >/dev/null 2>&1; then
+        bus=${DBUS_SESSION_BUS_ADDRESS:-unix:path=/run/user/0/bus}
+        im_name=$(DBUS_SESSION_BUS_ADDRESS="$bus" fcitx5-remote -n 2>/dev/null || printf 'inactive')
+    fi
+
+    if [ "${1:-}" = "--json" ]; then
+        printf '{"arch":"%s","kernel":"%s","display_stack":"%s","wm":"%s","terminal":"%s","shell":"%s","default_shell":"%s","state_dir":"%s","managed_cards":%s,"input_method":"%s","skill_dir":"%s","overrides":{"shell":"~/.bashrc","wm":"%s","terminal":"%s"}}\n' \
+            "$(json_escape "$arch")" \
+            "$(json_escape "$kernel")" \
+            "$(json_escape "$stack")" \
+            "$(json_escape "$wm")" \
+            "$(json_escape "$terminal")" \
+            "$(json_escape "$shell_bin")" \
+            "$(json_escape "$default_shell")" \
+            "$(json_escape "$STATE_DIR")" \
+            "$cards_count" \
+            "$(json_escape "$im_name")" \
+            "$(json_escape "$SKILL_DIR")" \
+            "$(json_escape "$wm_override")" \
+            "$(json_escape "$term_override")"
+    else
+        printf 'CardDeck system info\n'
+        printf '  Arch          : %s (Linux %s)\n' "$arch" "$kernel"
+        printf '  Display stack : %s (%s + %s)\n' "$stack" "$wm" "$terminal"
+        printf '  Default shell : %s (current: %s)\n' "$default_shell" "$shell_bin"
+        printf '  Managed cards : %s (state: %s)\n' "$cards_count" "$STATE_DIR"
+        printf '  Input method  : %s\n' "$im_name"
+        printf '  Skill docs    : %s\n' "$SKILL_DIR"
+        printf '  User overrides: ~/.bashrc, %s, %s\n' "$term_override" "$wm_override"
+    fi
+}
+
+cmd_cards() {
+    sub=${1:-list}
+    [ "$#" -gt 0 ] && shift
+    case "$sub" in
+        list)
+            if [ ! -r "$STATE_DIR/deck" ]; then
+                printf 'No persisted deck yet (%s/deck)\n' "$STATE_DIR"
+                return 0
+            fi
+            while IFS= read -r id; do
+                case "$id" in ''|*[!0-9]*) continue ;; esac
+                title=$(cat "$STATE_DIR/cards/$id/title" 2>/dev/null || printf 'Card')
+                cwd=$(cat "$STATE_DIR/cards/$id/cwd" 2>/dev/null || printf '')
+                printf '%s\t%s\t%s\n' "$id" "$title" "$cwd"
+            done < "$STATE_DIR/deck"
+            ;;
+        open)
+            exec card-launcher --open "$@"
+            ;;
+        *)
+            printf 'Usage: carddeck cards [list | open [--singleton KEY] [--title TITLE] [--cwd DIR] -- CMD ...]\n' >&2
+            exit 2
+            ;;
+    esac
+}
+
+cmd_im() {
+    sub=${1:-status}
+    export DBUS_SESSION_BUS_ADDRESS=${DBUS_SESSION_BUS_ADDRESS:-unix:path=/run/user/0/bus}
+    case "$sub" in
+        status) fcitx5-remote -n ;;
+        toggle) fcitx5-remote -t ;;
+        on)     fcitx5-remote -o ;;
+        off)    fcitx5-remote -c ;;
+        *)
+            printf 'Usage: carddeck im [status|toggle|on|off]\n' >&2
+            exit 2
+            ;;
+    esac
+}
+
+cmd_reload() {
+    target=${1:-}
+    case "$target" in
+        terminal)
+            if [ "$(detect_stack)" = "x11" ] && command -v xrdb >/dev/null 2>&1; then
+                DISPLAY=${DISPLAY:-:0.0} xrdb -load /etc/X11/Xresources
+                [ -f /root/.Xresources ] && DISPLAY=${DISPLAY:-:0.0} xrdb -merge /root/.Xresources
+                printf 'Reloaded Xresources (new xterm cards pick up changes)\n'
+            else
+                printf 'Edit ~/.config/foot/foot.ini (new foot cards pick up changes)\n'
+            fi
+            ;;
+        fonts)
+            fc-cache -f
+            printf 'Refreshed Fontconfig cache\n'
+            ;;
+        *)
+            printf 'Usage: carddeck reload [terminal|fonts]\n' >&2
+            exit 2
+            ;;
+    esac
+}
+
+cmd_docs() {
+    printf '%s/SKILL.md\n' "$SKILL_DIR"
+    for f in "$SKILL_DIR"/*.md; do
+        [ -f "$f" ] && [ "$(basename "$f")" != "SKILL.md" ] && printf '  %s\n' "$f"
+    done
+}
+
+cmd_help() {
+    cat << 'EOF'
+CardDeck CLI
+
+Usage:
+  carddeck info [--json]          Show display stack, shell, cards, IME, and override paths
+  carddeck cards [list|open ...]  List or open persistent managed cards
+  carddeck im [status|toggle|on|off]
+                                  Inspect or toggle Fcitx 5 + Rime input method
+  carddeck reload [terminal|fonts]
+                                  Reload terminal resources or font cache
+  carddeck docs                   Show paths to on-device agent skill and guides
+EOF
+}
+
+case "${1:-help}" in
+    info)   shift; cmd_info "$@" ;;
+    cards)  shift; cmd_cards "$@" ;;
+    im)     shift; cmd_im "$@" ;;
+    reload) shift; cmd_reload "$@" ;;
+    docs)   cmd_docs ;;
+    help|-h|--help) cmd_help ;;
+    *)
+        printf 'Unknown command: %s\n\n' "$1" >&2
+        cmd_help >&2
+        exit 2
+        ;;
+esac
