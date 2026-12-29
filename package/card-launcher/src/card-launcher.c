@@ -380,7 +380,7 @@ static void remove_card_dir(unsigned long id)
 {
 	char dir[PATH_MAX];
 	char file[PATH_MAX];
-	static const char *const names[] = {"title", "argv", "cwd", "singleton"};
+	static const char *const names[] = {"title", "argv", "cwd", "singleton", "env.enc"};
 
 	if (snprintf(dir, sizeof(dir), "%s/cards/%lu",
 			get_state_dir(), id) >= (int)sizeof(dir))
