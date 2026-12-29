@@ -16,7 +16,8 @@ for text cards.
 - Read `DESIGN.md` for design decisions and their reasons; keep it current
   when those decisions change.
 - `configs/` contains the Buildroot defconfig for each target
-  (`carddeck_x86_64_defconfig`, `carddeck_yeeloong_8089_defconfig`).
+  (`carddeck_x86_64_defconfig`, `carddeck_yeeloong_8089_defconfig`,
+  `carddeck_qemu_loongson2f_defconfig`).
 - Overlays follow a three-tier hierarchy:
   - `board/carddeck/overlay/` — shared common files (locale, base `tmux.conf`, `etc/motd`, Fontconfig rules `75-carddeck-bitmaps.conf` / `76-carddeck-fallback.conf`, `etc/xdg/fcitx5/profile`).
   - `board/carddeck/wayland/overlay/` — Wayland stack (`Sway`, `Foot`, `carddeck-osd`, `carddeck-wm`).
@@ -57,7 +58,9 @@ first boot). Preserve the agent browser capability on each target
 - Run host unit tests before committing:
   - `python3 -m unittest discover -s package/card-launcher/tests -v`
   - `python3 -m unittest discover -s board/carddeck/qemu-x86_64/tests -v`
-- For target, package, or overlay changes, validate both defconfigs (`0`
+- For target, package, or overlay changes, validate all defconfigs (`0`
   `BR2_LEGACY=y` symbols) and verify hardware support on device before claiming
-  it. Buildroot requires a Linux host/VM with `O=` on a case-sensitive Linux
-  filesystem (see `README.md`).
+  it (use `carddeck_qemu_loongson2f_defconfig` for offline Loongson-2F X11
+  development, see `.github/skills/loongson-2f-qemu/SKILL.md`). Buildroot
+  requires a Linux host/VM with `O=` on a case-sensitive Linux filesystem (see
+  `README.md`).

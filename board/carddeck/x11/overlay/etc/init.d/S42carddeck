@@ -2,8 +2,17 @@
 PIDFILE=/var/run/carddeck.pid
 FCITX_PIDFILE=/var/run/carddeck-fcitx5.pid
 DBUS_PIDFILE=/var/run/carddeck-dbus.pid
+DATA_INIT=${CARDDECK_DATA_INIT:-/etc/init.d/S00carddeck-data}
+DATA_READY=${CARDDECK_DATA_READY_FILE:-/run/carddeck-data.ready}
 case "$1" in
   start)
+    if [ -x "$DATA_INIT" ] && [ ! -f "$DATA_READY" ]; then
+        echo "Starting Card Deck: FAIL (persistent data not initialized)"
+        if [ -S /tmp/.X11-unix/X0 ] && command -v xsetroot >/dev/null 2>&1; then
+            DISPLAY=:0.0 xsetroot -solid "#5c1111" 2>/dev/null || true
+        fi
+        exit 1
+    fi
     printf "Starting Card Deck (ratpoison + xterm + tmux): "
     i=0
     while [ ! -S /tmp/.X11-unix/X0 ] && [ "$i" -lt 20 ]; do
