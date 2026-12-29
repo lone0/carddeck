@@ -40,3 +40,5 @@ bar {
 exec /usr/bin/carddeck-osd
 exec sh -c 'test ! -x /usr/bin/fcitx5 || exec fcitx5'
 exec foot --app-id=carddeck-launcher --title=CardDeck-Launcher /usr/bin/card-launcher
+
+include ~/.config/sway/local.conf
