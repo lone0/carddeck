@@ -29,6 +29,9 @@ input method, and editable user config paths.
   system defaults (reading is safe; avoid editing them directly unless the user
   explicitly asks for a system-wide change).
 - **Safe user override locations:**
+  - User/agent Card Definitions: `~/.config/carddeck/cards.d/*.card` (or
+    `carddeck defs define ...`). Auto-learned (and pre-learned) shortcuts live
+    in `/var/lib/carddeck/shortcuts/` and fade out after 30 idle days.
   - Shell prompt, aliases, functions, global exports: `~/.bashrc` (sourced
     automatically on login shells via `/etc/profile.d/90-user-bashrc.sh`).
   - Terminal & WM overrides: see [`display.md`](display.md) and `carddeck info`.
@@ -49,8 +52,10 @@ Read the relevant guide next to this file before making changes:
 | Request | Action |
 |---|---|
 | Inspect this machine | `carddeck info` or `carddeck info --json` |
-| List persistent cards | `carddeck cards list` |
-| Open a new persistent card | `carddeck cards open --title MyCard -- <cmd>` |
+| List open persisted cards | `carddeck cards list` |
+| Open a new managed card | `carddeck cards open --title MyCard -- <cmd>` |
+| List / define launcher cards | `carddeck defs list --json` / `carddeck defs define <id> --name <n> -- <cmd>` |
+| Inspect / promote learned TUIs | `carddeck shortcuts list --json` / `carddeck shortcuts promote <id>` |
 | Customize shell prompt | Set `PS1` in `~/.bashrc` (see [`shell.md`](shell.md)) |
 | Check / toggle Chinese IME | `carddeck im status` / `carddeck im toggle` |
 | Reload terminal or fonts | `carddeck reload terminal` / `carddeck reload fonts` |

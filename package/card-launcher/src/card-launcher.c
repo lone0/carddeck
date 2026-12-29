@@ -26,13 +26,12 @@
 #define PATH_MAX 4096
 #endif
 
-#define BTOP_BUTTON_ROW 18
-#define BTOP_BUTTON_FIRST_COLUMN 3
-#define BTOP_BUTTON_LAST_COLUMN 15
-#define CARD_LIST_HEADER_ROW 20
-#define CARD_LIST_FIRST_ROW 21
+#define LAUNCH_HEADER_ROW 17
 #define CARD_LIST_MAX_VISIBLE 9
 #define MAX_MANAGED_CARDS 128
+#define MAX_CARD_DEFS 32
+#define MAX_LEARNED_VISIBLE 5
+#define MAX_DEF_ARGV 64
 
 struct cpu_times {
 	uint64_t total;
@@ -52,8 +51,28 @@ struct card_entry {
 	char singleton[64];
 	pid_t pid;
 	int wm_slot;
+	bool persistent;
 	bool pending_reap;
 	struct timespec reaped_at;
+};
+
+struct card_def {
+	char id[96];
+	char name[64];
+	char title[128];
+	char singleton[64];
+	char cwd[PATH_MAX];
+	char env_src[PATH_MAX];
+	char argv_buf[2048];
+	size_t argv_off[MAX_DEF_ARGV];
+	size_t argc;
+	char hotkey;
+	bool persistent;
+	bool is_learned;
+	bool hidden;
+	long long count;
+	long long last_used;
+	int row;
 };
 
 static volatile sig_atomic_t running = 1;
@@ -386,7 +405,7 @@ static void remove_card_dir(unsigned long id)
 	char file[PATH_MAX];
 	static const char *const names[] = {
 		"title", "argv", "cwd", "singleton", "env.enc",
-		"resume-argv", "resume-mode", "resume-env.enc"
+		"launch-env.enc", "resume-argv", "resume-mode", "resume-env.enc"
 	};
 
 	if (snprintf(dir, sizeof(dir), "%s/cards/%lu",
@@ -428,12 +447,67 @@ static void save_deck(const struct card_entry *cards, size_t count)
 	if (snprintf(path, sizeof(path), "%s/deck", get_state_dir()) >= (int)sizeof(path))
 		return;
 	for (size_t i = 0; i < count; i++) {
+		if (!cards[i].persistent)
+			continue;
 		int n = snprintf(buf + used, sizeof(buf) - used, "%lu\n", cards[i].id);
 		if (n < 0 || (size_t)n >= sizeof(buf) - used)
 			break;
 		used += (size_t)n;
 	}
 	write_file_atomic(path, buf, used);
+}
+
+static bool copy_file_mode(const char *src, const char *dst, mode_t mode)
+{
+	int in_fd = open(src, O_RDONLY);
+	char buf[8192];
+	char tmp[PATH_MAX];
+	int out_fd;
+
+	if (in_fd < 0)
+		return false;
+	if (snprintf(tmp, sizeof(tmp), "%s.tmp.%ld", dst, (long)getpid()) >= (int)sizeof(tmp)) {
+		close(in_fd);
+		return false;
+	}
+	out_fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, mode);
+	if (out_fd < 0) {
+		close(in_fd);
+		return false;
+	}
+	(void)fchmod(out_fd, mode);
+	while (true) {
+		ssize_t n = read(in_fd, buf, sizeof(buf));
+		if (n == 0)
+			break;
+		if (n < 0) {
+			if (errno == EINTR)
+				continue;
+			close(in_fd);
+			close(out_fd);
+			unlink(tmp);
+			return false;
+		}
+		ssize_t off = 0;
+		while (off < n) {
+			ssize_t w = write(out_fd, buf + off, (size_t)(n - off));
+			if (w < 0) {
+				if (errno == EINTR)
+					continue;
+				close(in_fd);
+				close(out_fd);
+				unlink(tmp);
+				return false;
+			}
+			off += w;
+		}
+	}
+	close(in_fd);
+	if (fsync(out_fd) != 0 || close(out_fd) != 0 || rename(tmp, dst) != 0) {
+		unlink(tmp);
+		return false;
+	}
+	return true;
 }
 
 static bool write_card_spec(unsigned long id, const char *title,
@@ -563,17 +637,22 @@ static pid_t spawn_card_terminal(unsigned long id, const char *title)
 struct deck_manager {
 	struct card_entry cards[MAX_MANAGED_CARDS];
 	size_t count;
+	struct card_def defs[MAX_CARD_DEFS];
+	size_t def_count;
 	unsigned long display_ids[CARD_LIST_MAX_VISIBLE];
 	int display_slots[CARD_LIST_MAX_VISIBLE];
 	size_t display_count;
+	int open_list_first_row;
 	bool focused;
+	bool defs_dirty;
 	bool slots_dirty;
 	bool cards_dirty;
 };
 
 static bool deck_open_card(struct deck_manager *deck, const char *singleton,
 		const char *title, const char *cwd,
-		char *const *argv, size_t argc)
+		char *const *argv, size_t argc,
+		bool persistent, const char *env_src)
 {
 	if (!argv || argc == 0 || !argv[0] || !*argv[0])
 		return false;
@@ -595,6 +674,12 @@ static bool deck_open_card(struct deck_manager *deck, const char *singleton,
 	unsigned long id = allocate_card_id();
 	if (!write_card_spec(id, title, singleton, cwd, argv, argc))
 		return false;
+	if (env_src && *env_src) {
+		char dst[PATH_MAX];
+		if (snprintf(dst, sizeof(dst), "%s/cards/%lu/launch-env.enc",
+				get_state_dir(), id) < (int)sizeof(dst))
+			copy_file_mode(env_src, dst, 0600);
+	}
 
 	pid_t pid = spawn_card_terminal(id, title);
 	if (pid <= 0) {
@@ -610,8 +695,66 @@ static bool deck_open_card(struct deck_manager *deck, const char *singleton,
 	if (singleton && *singleton)
 		snprintf(entry->singleton, sizeof(entry->singleton), "%s", singleton);
 	entry->pid = pid;
-	save_deck(deck->cards, deck->count);
+	entry->persistent = persistent;
+	if (persistent)
+		save_deck(deck->cards, deck->count);
 	return true;
+}
+
+static uint64_t fnv1a_64_update(uint64_t h, const uint8_t *data, size_t len)
+{
+	for (size_t i = 0; i < len; i++) {
+		h ^= (uint64_t)data[i];
+		h *= 1099511628211ULL;
+	}
+	return h;
+}
+
+static void seed_prelearned_shortcut(const char *title, const char *argv_blob,
+		size_t argv_len, bool singleton)
+{
+	const char *home = getenv("HOME");
+	uint8_t sep = 0xff;
+	char sc_dir[PATH_MAX];
+	char path[PATH_MAX];
+	char line[PATH_MAX];
+
+	if (!home || !*home)
+		home = "/";
+	uint64_t hash = 14695981039346656037ULL;
+	hash = fnv1a_64_update(hash, (const uint8_t *)argv_blob, argv_len);
+	hash = fnv1a_64_update(hash, &sep, 1);
+	hash = fnv1a_64_update(hash, (const uint8_t *)home, strlen(home));
+
+	if (snprintf(sc_dir, sizeof(sc_dir), "%s/shortcuts/%016llx",
+			get_state_dir(), (unsigned long long)hash) >= (int)sizeof(sc_dir))
+		return;
+	if (access(sc_dir, F_OK) == 0)
+		return;
+	if (!mkdir_p(sc_dir))
+		return;
+	(void)chmod(sc_dir, 0700);
+
+	long long now_sec = (long long)time(NULL);
+	if (snprintf(path, sizeof(path), "%s/title", sc_dir) < (int)sizeof(path)) {
+		int len = snprintf(line, sizeof(line), "%s\n", title);
+		if (len > 0 && (size_t)len < sizeof(line))
+			write_file_atomic(path, line, (size_t)len);
+	}
+	if (snprintf(path, sizeof(path), "%s/argv", sc_dir) < (int)sizeof(path))
+		write_file_atomic(path, argv_blob, argv_len);
+	if (snprintf(path, sizeof(path), "%s/cwd", sc_dir) < (int)sizeof(path)) {
+		int len = snprintf(line, sizeof(line), "%s\n", home);
+		if (len > 0 && (size_t)len < sizeof(line))
+			write_file_atomic(path, line, (size_t)len);
+	}
+	if (snprintf(path, sizeof(path), "%s/meta", sc_dir) < (int)sizeof(path)) {
+		int len = snprintf(line, sizeof(line),
+			"count=2\nfirst_used=%lld\nlast_used=%lld\nsingleton=%s\n",
+			now_sec, now_sec, singleton ? "true" : "false");
+		if (len > 0 && (size_t)len < sizeof(line))
+			write_file_atomic(path, line, (size_t)len);
+	}
 }
 
 static void seed_factory_deck_if_fresh(void)
@@ -628,6 +771,16 @@ static void seed_factory_deck_if_fresh(void)
 	if (access(deck_path, F_OK) == 0 || errno != ENOENT)
 		return;
 
+	/* Pre-learned shortcuts on fresh install (ordinary auto-learned entries; none eternal) */
+	char sh_blob[64];
+	size_t sh_len = strlen(shell);
+	if (sh_len + 4 <= sizeof(sh_blob)) {
+		memcpy(sh_blob, shell, sh_len + 1);
+		memcpy(sh_blob + sh_len + 1, "-l", 3);
+		seed_prelearned_shortcut("Shell", sh_blob, sh_len + 4, false);
+	}
+	seed_prelearned_shortcut("btop", "btop", 5, true);
+
 	unsigned long id = allocate_card_id();
 	if (!write_card_spec(id, "CardDeck-Shell", NULL, NULL,
 			shell_argv, sizeof(shell_argv) / sizeof(shell_argv[0])))
@@ -635,6 +788,7 @@ static void seed_factory_deck_if_fresh(void)
 
 	struct card_entry seed = {0};
 	seed.id = id;
+	seed.persistent = true;
 	save_deck(&seed, 1);
 }
 
@@ -684,6 +838,7 @@ static void restore_persisted_deck(struct deck_manager *deck)
 		snprintf(entry->title, sizeof(entry->title), "%s", title);
 		snprintf(entry->singleton, sizeof(entry->singleton), "%s", singleton);
 		entry->pid = pid;
+		entry->persistent = true;
 		restored++;
 
 		char id_str[32];
@@ -839,10 +994,13 @@ static void handle_ipc_clients(int ipc_fd, struct deck_manager *deck)
 				(total == 6 || buf[6] == '\0' || buf[6] == '\n')) {
 			ok = true;
 			deck->cards_dirty = true;
-		} else if (total > 5 && memcmp(buf, "OPEN\0", 5) == 0) {
+			deck->defs_dirty = true;
+		} else if ((total > 5 && memcmp(buf, "OPEN\0", 5) == 0) ||
+				(total > 6 && memcmp(buf, "OPENE\0", 6) == 0)) {
+			bool persistent = (buf[4] == '\0');
 			char *fields[128];
 			size_t nf = 0;
-			size_t pos = 5;
+			size_t pos = persistent ? 5 : 6;
 
 			while (pos < total && nf < sizeof(fields) / sizeof(fields[0])) {
 				fields[nf++] = buf + pos;
@@ -850,7 +1008,7 @@ static void handle_ipc_clients(int ipc_fd, struct deck_manager *deck)
 			}
 			if (nf >= 4) {
 				ok = deck_open_card(deck, fields[0], fields[1], fields[2],
-					&fields[3], nf - 3);
+					&fields[3], nf - 3, persistent, NULL);
 				if (ok) {
 					deck->slots_dirty = true;
 					deck->cards_dirty = true;
@@ -869,6 +1027,7 @@ static int run_client_open(int argc, char **argv)
 	const char *singleton = "";
 	const char *title = "CardDeck-Card";
 	const char *cwd = "";
+	bool persistent = true;
 	int cmd_index = -1;
 
 	for (int i = 2; i < argc; i++) {
@@ -882,13 +1041,15 @@ static int run_client_open(int argc, char **argv)
 			title = argv[++i];
 		else if (strcmp(argv[i], "--cwd") == 0 && i + 1 < argc)
 			cwd = argv[++i];
+		else if (strcmp(argv[i], "--ephemeral") == 0)
+			persistent = false;
 		else {
 			cmd_index = i;
 			break;
 		}
 	}
 	if (cmd_index < 0 || cmd_index >= argc) {
-		fprintf(stderr, "Usage: card-launcher --open [--singleton KEY] [--title TITLE] [--cwd DIR] -- CMD [ARGS...]\n");
+		fprintf(stderr, "Usage: card-launcher --open [--singleton KEY] [--title TITLE] [--cwd DIR] [--ephemeral] -- CMD [ARGS...]\n");
 		return 2;
 	}
 
@@ -913,7 +1074,7 @@ static int run_client_open(int argc, char **argv)
 
 	char buf[8192];
 	size_t off = 0;
-	const char *header[4] = {"OPEN", singleton, title, cwd};
+	const char *header[4] = {persistent ? "OPEN" : "OPENE", singleton, title, cwd};
 	for (int i = 0; i < 4; i++) {
 		size_t n = strlen(header[i]) + 1;
 		if (off + n > sizeof(buf)) {
@@ -958,8 +1119,8 @@ struct input_parser {
 
 enum input_action {
 	INPUT_NONE = 0,
-	INPUT_OPEN_BTOP,
-	INPUT_CLICK_ROW,
+	INPUT_KEY,
+	INPUT_CLICK_SCREEN_ROW,
 	INPUT_PRESS_SLOT,
 	INPUT_FOCUS_IN,
 	INPUT_FOCUS_OUT,
@@ -972,11 +1133,12 @@ static enum input_action parse_input_action(struct input_parser *parser,
 	case 0:
 		if (c == '\033')
 			parser->state = 1;
-		else if (c == 'b' || c == 'B')
-			return INPUT_OPEN_BTOP;
 		else if (c >= '1' && c <= '9') {
 			*arg_out = (int)(c - '0');
 			return INPUT_PRESS_SLOT;
+		} else if (isalpha(c)) {
+			*arg_out = tolower(c);
+			return INPUT_KEY;
 		}
 		break;
 	case 1:
@@ -1014,15 +1176,9 @@ static enum input_action parse_input_action(struct input_parser *parser,
 					(size_t)consumed != parser->length ||
 					button != 0 || kind != 'M')
 				return INPUT_NONE;
-			if (row == BTOP_BUTTON_ROW &&
-					column >= BTOP_BUTTON_FIRST_COLUMN &&
-					column <= BTOP_BUTTON_LAST_COLUMN)
-				return INPUT_OPEN_BTOP;
-			if (row >= CARD_LIST_FIRST_ROW &&
-					row < CARD_LIST_FIRST_ROW + CARD_LIST_MAX_VISIBLE &&
-					column >= 3) {
-				*arg_out = (int)(row - CARD_LIST_FIRST_ROW);
-				return INPUT_CLICK_ROW;
+			if (column >= 3) {
+				*arg_out = (int)row;
+				return INPUT_CLICK_SCREEN_ROW;
 			}
 			return INPUT_NONE;
 		}
@@ -1126,11 +1282,446 @@ static void format_short_cwd(const char *cwd, char *out, size_t size)
 	snprintf(out, size, "%s", cwd);
 }
 
+static bool parse_bool_val(const char *s, bool fallback)
+{
+	if (!s || !*s)
+		return fallback;
+	if (strcmp(s, "true") == 0 || strcmp(s, "1") == 0 || strcmp(s, "yes") == 0)
+		return true;
+	if (strcmp(s, "false") == 0 || strcmp(s, "0") == 0 || strcmp(s, "no") == 0)
+		return false;
+	return fallback;
+}
+
+static size_t parse_cmd_line(const char *cmd, char *buf, size_t buf_size,
+		size_t *offs, size_t max_args)
+{
+	size_t argc = 0;
+	size_t out = 0;
+	const char *p = cmd;
+
+	while (*p && argc < max_args) {
+		while (*p && isspace((unsigned char)*p))
+			p++;
+		if (!*p)
+			break;
+		if (out + 1 >= buf_size)
+			break;
+		offs[argc] = out;
+		char quote = 0;
+		while (*p) {
+			if (quote) {
+				if (*p == quote) {
+					quote = 0;
+					p++;
+					continue;
+				}
+				if (quote == '"' && *p == '\\' && p[1])
+					p++;
+			} else {
+				if (isspace((unsigned char)*p))
+					break;
+				if (*p == '\'' || *p == '"') {
+					quote = *p++;
+					continue;
+				}
+				if (*p == '\\' && p[1])
+					p++;
+			}
+			if (out + 2 >= buf_size)
+				break;
+			buf[out++] = *p++;
+		}
+		buf[out++] = '\0';
+		argc++;
+	}
+	return argc;
+}
+
+static bool load_nul_argv_into_def(const char *path, struct card_def *def)
+{
+	int fd = open(path, O_RDONLY);
+	ssize_t n;
+
+	if (fd < 0)
+		return false;
+	n = read(fd, def->argv_buf, sizeof(def->argv_buf) - 1);
+	close(fd);
+	if (n <= 0)
+		return false;
+	def->argv_buf[n] = '\0';
+	def->argc = 0;
+	size_t i = 0;
+	while (i < (size_t)n && def->argc < MAX_DEF_ARGV) {
+		if (def->argv_buf[i] == '\0') {
+			i++;
+			continue;
+		}
+		def->argv_off[def->argc++] = i;
+		i += strlen(def->argv_buf + i) + 1;
+	}
+	return def->argc > 0;
+}
+
+static bool parse_card_def_file(const char *path, const char *filename,
+		struct card_def *def)
+{
+	FILE *file = fopen(path, "r");
+	char line[2048];
+	char cmd_raw[2048] = "";
+	bool singleton_flag = false;
+
+	if (!file)
+		return false;
+	memset(def, 0, sizeof(*def));
+	def->persistent = true;
+
+	/* Strip .card suffix for stable id */
+	snprintf(def->id, sizeof(def->id), "%s", filename);
+	size_t idlen = strlen(def->id);
+	if (idlen > 5 && strcmp(def->id + idlen - 5, ".card") == 0)
+		def->id[idlen - 5] = '\0';
+
+	while (fgets(line, sizeof(line), file)) {
+		size_t len = strlen(line);
+		while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r'))
+			line[--len] = '\0';
+		char *p = line;
+		while (*p && isspace((unsigned char)*p))
+			p++;
+		if (!*p || *p == '#')
+			continue;
+		char *eq = strchr(p, '=');
+		if (!eq)
+			continue;
+		*eq = '\0';
+		char *key = p;
+		char *val = eq + 1;
+		while (*val && isspace((unsigned char)*val))
+			val++;
+		if (strcmp(key, "name") == 0)
+			snprintf(def->name, sizeof(def->name), "%s", val);
+		else if (strcmp(key, "title") == 0)
+			snprintf(def->title, sizeof(def->title), "%s", val);
+		else if (strcmp(key, "key") == 0 && isalpha((unsigned char)val[0]))
+			def->hotkey = (char)tolower((unsigned char)val[0]);
+		else if (strcmp(key, "cmd") == 0)
+			snprintf(cmd_raw, sizeof(cmd_raw), "%s", val);
+		else if (strcmp(key, "cwd") == 0)
+			snprintf(def->cwd, sizeof(def->cwd), "%s", val);
+		else if (strcmp(key, "persistent") == 0)
+			def->persistent = parse_bool_val(val, true);
+		else if (strcmp(key, "singleton") == 0) {
+			if (strcmp(val, "true") == 0 || strcmp(val, "1") == 0)
+				singleton_flag = true;
+			else if (strcmp(val, "false") == 0 || strcmp(val, "0") == 0)
+				singleton_flag = false;
+			else if (*val)
+				snprintf(def->singleton, sizeof(def->singleton), "%s", val);
+		} else if (strcmp(key, "hidden") == 0)
+			def->hidden = parse_bool_val(val, false);
+	}
+	fclose(file);
+
+	if (def->hidden)
+		return true;
+	if (!cmd_raw[0])
+		return false;
+	def->argc = parse_cmd_line(cmd_raw, def->argv_buf, sizeof(def->argv_buf),
+		def->argv_off, MAX_DEF_ARGV);
+	if (def->argc == 0)
+		return false;
+	if (!def->name[0])
+		snprintf(def->name, sizeof(def->name), "%.63s", def->id);
+	if (!def->title[0])
+		snprintf(def->title, sizeof(def->title), "CardDeck-%s", def->name);
+	if (singleton_flag && !def->singleton[0])
+		snprintf(def->singleton, sizeof(def->singleton), "%s", def->name);
+	return true;
+}
+
+static void load_card_defs_from_dir(const char *dir_path,
+		struct card_def *defs, size_t *count, size_t max_defs)
+{
+	DIR *dir = opendir(dir_path);
+	char *names[MAX_CARD_DEFS];
+	size_t nfiles = 0;
+
+	if (!dir)
+		return;
+	struct dirent *ent;
+	while ((ent = readdir(dir)) != NULL && nfiles < MAX_CARD_DEFS) {
+		size_t nlen = strlen(ent->d_name);
+		if (nlen <= 5 || strcmp(ent->d_name + nlen - 5, ".card") != 0)
+			continue;
+		names[nfiles] = strdup(ent->d_name);
+		if (names[nfiles])
+			nfiles++;
+	}
+	closedir(dir);
+
+	/* Sort filenames lexicographically (e.g., 10-shell.card, 20-btop.card) */
+	for (size_t i = 1; i < nfiles; i++) {
+		char *key = names[i];
+		size_t j = i;
+		while (j > 0 && strcmp(names[j - 1], key) > 0) {
+			names[j] = names[j - 1];
+			j--;
+		}
+		names[j] = key;
+	}
+
+	for (size_t i = 0; i < nfiles; i++) {
+		char full[PATH_MAX];
+		struct card_def parsed;
+
+		if (snprintf(full, sizeof(full), "%s/%s", dir_path, names[i]) < (int)sizeof(full) &&
+				parse_card_def_file(full, names[i], &parsed)) {
+			/* Override existing definition with same id (user overrides built-in) */
+			bool replaced = false;
+			for (size_t k = 0; k < *count; k++) {
+				if (strcmp(defs[k].id, parsed.id) == 0) {
+					defs[k] = parsed;
+					replaced = true;
+					break;
+				}
+			}
+			if (!replaced && *count < max_defs)
+				defs[(*count)++] = parsed;
+		}
+		free(names[i]);
+	}
+}
+
+static long get_shortcut_min_runs(void)
+{
+	const char *env = getenv("CARDDECK_SHORTCUT_MIN_RUNS");
+
+	if (env && *env) {
+		char *end = NULL;
+		long val = strtol(env, &end, 10);
+		if (end != env && val >= 1 && val <= 1000)
+			return val;
+	}
+	return 2;
+}
+
+static long get_shortcut_fade_days(void)
+{
+	const char *env = getenv("CARDDECK_SHORTCUT_FADE_DAYS");
+
+	if (env && *env) {
+		char *end = NULL;
+		long val = strtol(env, &end, 10);
+		if (end != env && val >= 1 && val <= 3650)
+			return val;
+	}
+	return 30;
+}
+
+static bool def_argv_equals(const struct card_def *a, const struct card_def *b)
+{
+	if (a->argc != b->argc)
+		return false;
+	for (size_t i = 0; i < a->argc; i++) {
+		if (strcmp(a->argv_buf + a->argv_off[i],
+				b->argv_buf + b->argv_off[i]) != 0)
+			return false;
+	}
+	return true;
+}
+
+static void reload_card_defs(struct deck_manager *deck)
+{
+	struct card_def raw[MAX_CARD_DEFS];
+	size_t raw_count = 0;
+	const char *user_dir = getenv("CARDDECK_USER_DEFS_DIR");
+	char default_user_dir[PATH_MAX] = "";
+
+	if (!user_dir || !*user_dir) {
+		const char *home = getenv("HOME");
+		if (home && *home &&
+				snprintf(default_user_dir, sizeof(default_user_dir),
+					"%s/.config/carddeck/cards.d", home) < (int)sizeof(default_user_dir))
+			user_dir = default_user_dir;
+	}
+
+	/* 1. User-defined (human or agent) .card definitions */
+	if (user_dir && *user_dir)
+		load_card_defs_from_dir(user_dir, raw, &raw_count, MAX_CARD_DEFS);
+
+	deck->def_count = 0;
+	bool used_keys[26] = {false};
+	for (size_t i = 0; i < raw_count && deck->def_count < MAX_CARD_DEFS; i++) {
+		if (raw[i].hidden)
+			continue;
+		if (raw[i].hotkey >= 'a' && raw[i].hotkey <= 'z')
+			used_keys[raw[i].hotkey - 'a'] = true;
+		deck->defs[deck->def_count++] = raw[i];
+	}
+	size_t static_count = deck->def_count;
+
+	/* 2. Auto-learned (including pre-learned) shortcuts: >= min_runs, fade out after fade_days */
+	char sc_root[PATH_MAX];
+	if (snprintf(sc_root, sizeof(sc_root), "%s/shortcuts", get_state_dir()) < (int)sizeof(sc_root)) {
+		DIR *dir = opendir(sc_root);
+		if (dir) {
+			struct card_def learned[MAX_CARD_DEFS];
+			size_t lcount = 0;
+			long long now_sec = (long long)time(NULL);
+			long min_runs = get_shortcut_min_runs();
+			long long fade_sec = (long long)get_shortcut_fade_days() * 86400LL;
+			struct dirent *ent;
+
+			while ((ent = readdir(dir)) != NULL && lcount < MAX_CARD_DEFS) {
+				if (ent->d_name[0] == '.')
+					continue;
+				char path[PATH_MAX];
+				struct card_def sc = {0};
+				bool is_singleton = true;
+
+				sc.is_learned = true;
+				sc.persistent = true;
+				snprintf(sc.id, sizeof(sc.id), "%.95s", ent->d_name);
+
+				if (snprintf(path, sizeof(path), "%s/%s/meta", sc_root, ent->d_name) >= (int)sizeof(path))
+					continue;
+				FILE *mf = fopen(path, "r");
+				if (!mf)
+					continue;
+				char line[128];
+				while (fgets(line, sizeof(line), mf)) {
+					long long val = 0;
+					if (sscanf(line, "count=%lld", &val) == 1)
+						sc.count = val;
+					else if (sscanf(line, "last_used=%lld", &val) == 1)
+						sc.last_used = val;
+					else if (strncmp(line, "singleton=false", 15) == 0)
+						is_singleton = false;
+				}
+				fclose(mf);
+
+				if (is_singleton)
+					snprintf(sc.singleton, sizeof(sc.singleton), "shortcut-%.54s", ent->d_name);
+
+				if (sc.count < min_runs)
+					continue;
+				if (sc.last_used > 0 && now_sec > sc.last_used &&
+						(now_sec - sc.last_used) > fade_sec)
+					continue;
+
+				if (snprintf(path, sizeof(path), "%s/%s/argv", sc_root, ent->d_name) >= (int)sizeof(path) ||
+						!load_nul_argv_into_def(path, &sc))
+					continue;
+
+				/* Skip if a built-in/user definition already covers this exact command */
+				bool dup = false;
+				for (size_t k = 0; k < static_count; k++) {
+					if (def_argv_equals(&deck->defs[k], &sc)) {
+						dup = true;
+						break;
+					}
+				}
+				if (dup)
+					continue;
+
+				if (snprintf(path, sizeof(path), "%s/%s/title", sc_root, ent->d_name) < (int)sizeof(path))
+					read_line_file(path, sc.name, sizeof(sc.name));
+				if (!sc.name[0])
+					snprintf(sc.name, sizeof(sc.name), "%s", sc.argv_buf + sc.argv_off[0]);
+				snprintf(sc.title, sizeof(sc.title), "CardDeck-%s", sc.name);
+
+				if (snprintf(path, sizeof(path), "%s/%s/cwd", sc_root, ent->d_name) < (int)sizeof(path))
+					read_line_file(path, sc.cwd, sizeof(sc.cwd));
+				if (snprintf(path, sizeof(path), "%s/%s/env.enc", sc_root, ent->d_name) < (int)sizeof(path) &&
+						access(path, R_OK) == 0)
+					snprintf(sc.env_src, sizeof(sc.env_src), "%s", path);
+
+				learned[lcount++] = sc;
+			}
+			closedir(dir);
+
+			/* Rank learned shortcuts by count desc, then last_used desc */
+			for (size_t i = 1; i < lcount; i++) {
+				struct card_def key = learned[i];
+				size_t j = i;
+				while (j > 0 && (learned[j - 1].count < key.count ||
+						(learned[j - 1].count == key.count &&
+						 learned[j - 1].last_used < key.last_used))) {
+					learned[j] = learned[j - 1];
+					j--;
+				}
+				learned[j] = key;
+			}
+
+			size_t added = 0;
+			for (size_t i = 0; i < lcount && added < MAX_LEARNED_VISIBLE &&
+					deck->def_count < MAX_CARD_DEFS; i++) {
+				char pref = isalpha((unsigned char)learned[i].name[0]) ?
+					(char)tolower((unsigned char)learned[i].name[0]) : 0;
+				if (pref >= 'a' && pref <= 'z' && !used_keys[pref - 'a']) {
+					learned[i].hotkey = pref;
+					used_keys[pref - 'a'] = true;
+				} else {
+					for (int k = 0; k < 26; k++) {
+						if (!used_keys[k]) {
+							learned[i].hotkey = (char)('a' + k);
+							used_keys[k] = true;
+							break;
+						}
+					}
+				}
+				deck->defs[deck->def_count++] = learned[i];
+				added++;
+			}
+		}
+	}
+
+	deck->defs_dirty = false;
+}
+
+static void bump_shortcut_usage(const char *id)
+{
+	char path[PATH_MAX];
+	long long now_sec = (long long)time(NULL);
+	long long count = 0;
+	long long first_used = now_sec;
+	bool is_singleton = true;
+
+	if (snprintf(path, sizeof(path), "%s/shortcuts/%s/meta",
+			get_state_dir(), id) >= (int)sizeof(path))
+		return;
+	FILE *mf = fopen(path, "r");
+	if (mf) {
+		char line[128];
+		while (fgets(line, sizeof(line), mf)) {
+			long long val = 0;
+			if (sscanf(line, "count=%lld", &val) == 1 && val > 0)
+				count = val;
+			else if (sscanf(line, "first_used=%lld", &val) == 1 && val > 0)
+				first_used = val;
+			else if (strncmp(line, "singleton=false", 15) == 0)
+				is_singleton = false;
+		}
+		fclose(mf);
+	}
+	count++;
+	char out[160];
+	int n = snprintf(out, sizeof(out),
+		"count=%lld\nfirst_used=%lld\nlast_used=%lld\nsingleton=%s\n",
+		count, first_used, now_sec, is_singleton ? "true" : "false");
+	if (n > 0 && (size_t)n < sizeof(out))
+		write_file_atomic(path, out, (size_t)n);
+}
+
 static void render_open_cards(struct deck_manager *deck)
 {
 	size_t order[MAX_MANAGED_CARDS];
 	int slots[MAX_MANAGED_CARDS];
+	int cur_row = LAUNCH_HEADER_ROW;
 
+	if (deck->defs_dirty)
+		reload_card_defs(deck);
 	if (deck->slots_dirty) {
 		refresh_wm_slots(deck);
 		deck->slots_dirty = false;
@@ -1138,10 +1729,39 @@ static void render_open_cards(struct deck_manager *deck)
 	deck->cards_dirty = false;
 	deck->display_count = 0;
 
-	printf("\033[%d;1H\033[1;33mOpen Cards\033[0m  \033[90mclick or press 1-9\033[0m\033[K\n",
-		CARD_LIST_HEADER_ROW);
+	/* Section 1: Launchable Card Definitions (user-defined and auto-learned) */
+	printf("\033[%d;1H\033[1;33mLaunch\033[0m  \033[90mclick or press key\033[0m\033[K\n",
+		cur_row++);
+	if (deck->def_count == 0) {
+		printf("  \033[90m(none yet — Alt+Enter for shell, or run a TUI twice to learn)\033[0m\033[K\n");
+		cur_row++;
+	}
+	for (size_t i = 0; i < deck->def_count; i++) {
+		struct card_def *def = &deck->defs[i];
+		def->row = cur_row++;
+		char key_tag[8] = " ";
+		if (def->hotkey)
+			snprintf(key_tag, sizeof(key_tag), "%c", def->hotkey);
+		if (def->is_learned) {
+			char short_cwd[96] = "";
+			format_short_cwd(def->cwd, short_cwd, sizeof(short_cwd));
+			printf("  \033[1;35m[%s]\033[0m %-24.24s \033[90m%-18.18s (learned x%lld)\033[0m\033[K\n",
+				key_tag, def->name, short_cwd, def->count);
+		} else {
+			printf("  \033[1;36m[%s]\033[0m %-24.24s \033[90m%s\033[0m\033[K\n",
+				key_tag, def->name, def->persistent ? "" : "(ephemeral)");
+		}
+	}
+
+	/* Blank separator + Section 2: Open Cards */
+	printf("\033[K\n");
+	cur_row++;
+	printf("\033[1;33mOpen Cards\033[0m  \033[90mclick or press 1-9\033[0m\033[K\n");
+	cur_row++;
+	deck->open_list_first_row = cur_row;
+
 	if (deck->count == 0) {
-		printf("  \033[90m(none — Alt+Enter for shell, b for btop)\033[0m\033[K\033[J");
+		printf("  \033[90m(none — Alt+Enter for shell, or press a launch key above)\033[0m\033[K\033[J");
 		fflush(stdout);
 		return;
 	}
@@ -1215,13 +1835,6 @@ static void focus_card_by_id(struct deck_manager *deck, unsigned long id)
 	}
 }
 
-static void focus_card_by_row(struct deck_manager *deck, int row_idx)
-{
-	if (row_idx < 0 || (size_t)row_idx >= deck->display_count)
-		return;
-	focus_card_by_id(deck, deck->display_ids[row_idx]);
-}
-
 static void focus_card_by_slot(struct deck_manager *deck, int slot)
 {
 	for (size_t i = 0; i < deck->display_count; i++) {
@@ -1232,15 +1845,54 @@ static void focus_card_by_slot(struct deck_manager *deck, int slot)
 	}
 }
 
-static void open_btop(struct deck_manager *deck)
+static void launch_card_def(struct deck_manager *deck, size_t idx)
 {
-	char *const btop_argv[] = {"btop"};
+	if (idx >= deck->def_count)
+		return;
+	struct card_def *def = &deck->defs[idx];
+	char *argv_ptrs[MAX_DEF_ARGV];
 
-	if (deck_open_card(deck, "btop", "CardDeck-btop", NULL, btop_argv, 1)) {
+	for (size_t i = 0; i < def->argc && i < MAX_DEF_ARGV; i++)
+		argv_ptrs[i] = def->argv_buf + def->argv_off[i];
+
+	if (deck_open_card(deck, def->singleton[0] ? def->singleton : NULL,
+			def->title, def->cwd[0] ? def->cwd : NULL,
+			argv_ptrs, def->argc, def->persistent,
+			def->env_src[0] ? def->env_src : NULL)) {
+		if (def->is_learned) {
+			bump_shortcut_usage(def->id);
+			deck->defs_dirty = true;
+		}
 		deck->slots_dirty = true;
 		deck->cards_dirty = true;
 		if (deck->focused)
 			render_open_cards(deck);
+	}
+}
+
+static void handle_key_action(struct deck_manager *deck, int key)
+{
+	for (size_t i = 0; i < deck->def_count; i++) {
+		if (deck->defs[i].hotkey == (char)key) {
+			launch_card_def(deck, i);
+			return;
+		}
+	}
+}
+
+static void handle_click_row(struct deck_manager *deck, int screen_row)
+{
+	for (size_t i = 0; i < deck->def_count; i++) {
+		if (deck->defs[i].row == screen_row) {
+			launch_card_def(deck, i);
+			return;
+		}
+	}
+	if (deck->open_list_first_row > 0 &&
+			screen_row >= deck->open_list_first_row) {
+		size_t idx = (size_t)(screen_row - deck->open_list_first_row);
+		if (idx < deck->display_count)
+			focus_card_by_id(deck, deck->display_ids[idx]);
 	}
 }
 
@@ -1265,7 +1917,7 @@ static void wait_for_events(bool interactive, struct input_parser *parser,
 			deck->slots_dirty = true;
 			deck->cards_dirty = true;
 		}
-		if (deck->focused && (deck->slots_dirty || deck->cards_dirty))
+		if (deck->focused && (deck->defs_dirty || deck->slots_dirty || deck->cards_dirty))
 			render_open_cards(deck);
 		if (!running)
 			return;
@@ -1329,14 +1981,15 @@ static void wait_for_events(bool interactive, struct input_parser *parser,
 					int arg = 0;
 					enum input_action act =
 						parse_input_action(parser, input[i], &arg);
-					if (act == INPUT_OPEN_BTOP)
-						open_btop(deck);
-					else if (act == INPUT_CLICK_ROW)
-						focus_card_by_row(deck, arg);
+					if (act == INPUT_KEY)
+						handle_key_action(deck, arg);
+					else if (act == INPUT_CLICK_SCREEN_ROW)
+						handle_click_row(deck, arg);
 					else if (act == INPUT_PRESS_SLOT)
 						focus_card_by_slot(deck, arg);
 					else if (act == INPUT_FOCUS_IN) {
 						deck->focused = true;
+						deck->defs_dirty = true;
 						deck->slots_dirty = true;
 						deck->cards_dirty = true;
 						gained_focus = true;
@@ -1402,6 +2055,7 @@ int main(int argc, char **argv)
 	}
 
 	deck.focused = true;
+	deck.defs_dirty = true;
 	deck.slots_dirty = true;
 	deck.cards_dirty = true;
 
@@ -1412,13 +2066,11 @@ int main(int argc, char **argv)
 		"\033[1;33mSystem\033[0m\n"
 		"  Hardware : %s\n"
 		"  Uptime   :\n  Load avg :\n  CPU      :\n  Memory   :\n  Time     :\n\n"
-		"\033[1;32mCards\033[0m\n"
+		"\033[1;32mKeys\033[0m\n"
 		"  F9 / F8       switch cards forward / backward\n"
-		"  Alt+Tab       switch cards\n"
-		"  Alt+Shift+Tab switch cards backward\n"
-		"  Alt+Enter     open another terminal card\n"
-		"  Alt+Q         close the focused card\n\n"
-		"  \033[1;36m[ Open btop ]\033[0m  click or press b\n",
+		"  Alt+Tab       switch cards (Alt+Shift+Tab back)\n"
+		"  Alt+Enter     open another shell card\n"
+		"  Alt+Q         close the focused card\n",
 		interactive ? "\033[?1000h\033[?1006h\033[?1004h" : "", hardware);
 
 	while (running) {
@@ -1464,10 +2116,11 @@ int main(int argc, char **argv)
 		if (!restored_once) {
 			restored_once = true;
 			restore_persisted_deck(&deck);
+			deck.defs_dirty = true;
 			deck.slots_dirty = true;
 			deck.cards_dirty = true;
 		}
-		if (deck.focused && (deck.slots_dirty || deck.cards_dirty))
+		if (deck.focused && (deck.defs_dirty || deck.slots_dirty || deck.cards_dirty))
 			render_open_cards(&deck);
 
 		wait_for_events(interactive, &parser, ipc_fd, &deck);

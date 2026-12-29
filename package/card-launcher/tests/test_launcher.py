@@ -157,6 +157,14 @@ esac
     def test_button_and_keyboard_dedup_btop_and_restore_terminal(self):
         with tempfile.TemporaryDirectory() as directory:
             env, state, _, log, pids = self.make_mock_wm(directory)
+            # Seed btop as an ordinary shortcut (same format as factory fresh-install seed)
+            sc = state / "shortcuts/factory-btop"
+            sc.mkdir(parents=True)
+            now = int(time.time())
+            (sc / "title").write_text("btop\n")
+            (sc / "argv").write_bytes(b"btop\0")
+            (sc / "cwd").write_text(directory + "\n")
+            (sc / "meta").write_text(f"count=2\nfirst_used={now}\nlast_used={now}\n")
             env["CARDDECK_NO_FACTORY_SEED"] = "1"
             master, slave = pty.openpty()
             original = termios.tcgetattr(slave)
@@ -179,12 +187,14 @@ esac
                 return log.read_text().splitlines() if log.exists() else []
 
             try:
-                wait_for(lambda: b"\x1b[?1006h" in output)
-                self.assertIn(b"[ Open btop ]", output)
-                os.write(master, b"\x1b[<0;2;18M\x1b[<0;3;19M"
+                wait_for(lambda: b"\x1b[?1006h" in output and b"Open Cards" in output)
+                self.assertIn(b"btop", output)
+                # Row 17 (header), col 2 (margin), button release, wheel must be ignored
+                os.write(master, b"\x1b[<0;2;18M\x1b[<0;3;17M"
                          b"\x1b[<0;3;18m\x1b[<64;3;18M")
                 time.sleep(0.2)
                 self.assertEqual(lines(), [])
+                # Split SGR click on row 18 ([b] btop) across poll iterations
                 os.write(master, b"\x1b[<0;15;")
                 time.sleep(2.2)
                 os.write(master, b"18M")
@@ -213,7 +223,7 @@ esac
             self.assertEqual(process.returncode, 0)
             self.assertEqual(restored, original)
             self.assertIn(b"\x1b[?1000l\x1b[?1006l", output)
-            # Deck persisted across SIGTERM reboot
+            # Lifecycle-managed btop card persists across SIGTERM reboot while left open
             self.assertEqual((state / "deck").read_text().splitlines(), ["1"])
 
     def test_factory_seed_once_and_never_reseed_after_close(self):
@@ -362,11 +372,11 @@ esac
                 # Open btop (id 2) and confirm it appears in Open Cards sorted by WM slot ([1] btop, [2] Shell)
                 os.write(master, b"b")
                 wait_for(lambda: b"CardDeck-btop" in output)
-                # Click row 21 -> WM slot 1 -> Card 2 (btop)
-                os.write(master, b"\x1b[<0;8;21M")
-                wait_for(lambda: lines().count("focus 2") == 1)
-                # Click row 22 -> WM slot 2 -> Card 1 (Shell)
+                # Click row 22 -> WM slot 1 -> Card 2 (btop)
                 os.write(master, b"\x1b[<0;8;22M")
+                wait_for(lambda: lines().count("focus 2") == 1)
+                # Click row 23 -> WM slot 2 -> Card 1 (Shell)
+                os.write(master, b"\x1b[<0;8;23M")
                 wait_for(lambda: lines().count("focus 1") == 1)
                 # Press '1' key -> WM slot 1 -> Card 2 (btop)
                 os.write(master, b"1")
