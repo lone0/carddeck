@@ -1,0 +1,19 @@
+From: Zhen XIN <lone.zen6@gmail.com>
+Subject: [PATCH] MIPS: Malta: allow selecting CONFIG_CPU_LOONGSON2F
+
+Enable SYS_HAS_CPU_LOONGSON2F on CONFIG_MIPS_MALTA so a 64-bit MIPS-III
+Loongson-2F guest kernel can be built for QEMU Malta (-M malta -cpu Loongson-2F)
+when physical YeeLoong 8089 hardware is offline.
+
+Upstream: Not submitted
+
+--- a/arch/mips/Kconfig
++++ b/arch/mips/Kconfig
+@@ -589,6 +589,7 @@ config MIPS_MALTA
+ 	select SYS_HAS_CPU_MIPS64_R1
+ 	select SYS_HAS_CPU_MIPS64_R2
+ 	select SYS_HAS_CPU_MIPS64_R6
++	select SYS_HAS_CPU_LOONGSON2F
+ 	select SYS_HAS_CPU_NEVADA
+ 	select SYS_HAS_CPU_RM7000
+ 	select SYS_SUPPORTS_32BIT_KERNEL

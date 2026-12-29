@@ -52,6 +52,7 @@ included.
 | --- | --- | --- | --- |
 | x86-64 QEMU | Wayland (`Sway` + `Foot`) | `carddeck_x86_64_defconfig` | Supported |
 | Lemote YeeLoong 8089 (Loongson-2F) | X11 2D EXA (`Xorg` + `siliconmotion` + `ratpoison` + `xterm`) | `carddeck_yeeloong_8089_defconfig` | Supported |
+| Loongson-2F QEMU (Malta, offline dev runner) | X11 (`Xorg` + `modesetting`/`fbdev` + `ratpoison` + `xterm`) | `carddeck_qemu_loongson2f_defconfig` | Supported |
 
 ## Overlay layering
 
@@ -103,8 +104,9 @@ python3 -m unittest discover -s board/carddeck/qemu-x86_64/tests -v
 Validate defconfigs resolve cleanly with zero legacy symbols:
 
 ```sh
-make -C buildroot O="/tmp/check-x86" BR2_EXTERNAL="$PWD" carddeck_x86_64_defconfig
-make -C buildroot O="/tmp/check-yl"  BR2_EXTERNAL="$PWD" carddeck_yeeloong_8089_defconfig
+make -C buildroot O="/tmp/check-x86"  BR2_EXTERNAL="$PWD" carddeck_x86_64_defconfig
+make -C buildroot O="/tmp/check-yl"   BR2_EXTERNAL="$PWD" carddeck_yeeloong_8089_defconfig
+make -C buildroot O="/tmp/check-q2f"  BR2_EXTERNAL="$PWD" carddeck_qemu_loongson2f_defconfig
 ```
 
 ## Building & running on QEMU (x86-64, Wayland)
@@ -212,6 +214,49 @@ with `rsync -rlptD --no-owner --no-group`) and restart the CardDeck session:
 - 2D EXA health: `grep -c SMI_GEReset /var/log/Xorg.0.0.log` (expect `0`)
 - Fcitx 5 + Rime: `DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/0/bus fcitx5-remote -n` (`keyboard-us` / `rime`; toggle with `Ctrl+Space`)
 - Multilingual fonts: `cat /etc/motd`
+
+## Building & running Loongson-2F QEMU (offline YeeLoong development)
+
+When physical Lemote YeeLoong 8089 hardware is offline, `carddeck_qemu_loongson2f_defconfig`
+builds both a patched host QEMU `11.0.0` (`qemu-system-mips64el` with Loongson-2F
+`.g` integer ops, fixed signed `mod.g`, and private 3-operand FMA) and a
+single-CPU 64-bit 16 KiB-page Malta Linux `6.18.66` kernel + graphical CardDeck
+X11 `rootfs.ext2` with the exact same `-march=loongson2f` userspace ABI/ISA:
+
+```sh
+make -C buildroot O="$PWD/output/qemu-loongson2f" BR2_EXTERNAL="$PWD" carddeck_qemu_loongson2f_defconfig
+make -C buildroot O="$PWD/output/qemu-loongson2f"
+```
+
+Patches live in `board/carddeck/qemu-loongson2f/patches/` (`qemu/` for
+`host-qemu`, `linux/` for the Malta kernel) and are applied automatically via
+`BR2_GLOBAL_PATCH_DIR`.
+
+Launch graphical CardDeck (`1024x600` Bochs display + VNC `:1` / port `5901`,
+password `yeeloong`, SSH on `localhost:2222`, password `yeeloong`; set
+`CARDDECK_VGA=cirrus` for Cirrus VGA, `CARDDECK_DISPLAY=gtk` on desktop Linux,
+or `CARDDECK_SNAPSHOT=1` for disposable runs). Like `qemu-x86_64`, persistent
+cards (`/var/lib/carddeck`), Rime user dictionaries, and `~/.bashrc` live on a
+separate 1 GiB ext4 data disk (`data/qemu-loongson2f.ext4`, mounted by
+`S00carddeck-data` at `/persist`) so rebuilding `rootfs.ext2` preserves all
+user cards and settings:
+
+```sh
+# First launch (creates data/qemu-loongson2f.ext4 once)
+CARDDECK_CREATE_DATA_DISK=1 \
+CARDDECK_LOONGSON2F_OUT="$PWD/output/qemu-loongson2f" \
+  board/carddeck/qemu-loongson2f/run-qemu.sh
+
+# Subsequent launches (reuses existing data disk across rootfs rebuilds)
+CARDDECK_LOONGSON2F_OUT="$PWD/output/qemu-loongson2f" \
+  board/carddeck/qemu-loongson2f/run-qemu.sh
+```
+
+On macOS with Lima, open `vnc://127.0.0.1:5901` in Screen Sharing (password
+`yeeloong`) for graphics and `ssh -p 2222 root@127.0.0.1` for shell access. Run
+`board/carddeck/qemu-loongson2f/tests/test_loongson2f_isa.c` inside the guest to
+verify positive (`.g` arithmetic + 3-operand FMA) and negative (`SIGILL` on
+MIPS64r2 / MIPS-IV / Loongson-3 LEXT) CPU behavior.
 
 ## Adding a hardware target
 

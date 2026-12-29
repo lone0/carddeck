@@ -231,14 +231,33 @@ and recoverable across reboots. Cross-compiles identically for `x86_64` and
 `tmux 3.6b` and `ratpoison 1.4.9` start cleanly on every boot without
 locale-related exits.
 
+## Loongson-2F QEMU offline development runner
+
+**Decision:** `configs/carddeck_qemu_loongson2f_defconfig` builds a patched
+Buildroot `host-qemu` `11.0.0` (`-M malta -cpu Loongson-2F`) alongside a
+single-CPU, 64-bit, 16 KiB-page Malta Linux `6.18.66` kernel and graphical
+CardDeck X11 rootfs (`1024x600` Bochs display via X.Org `modesetting` with
+`AccelMethod "none"`, or Cirrus VGA via `fbdev`). Two in-repo patches under
+`board/carddeck/qemu-loongson2f/patches/` enable Loongson-2F `.g` integer
+arithmetic (also fixing signed `mod.g` 32-bit sign-extension in upstream QEMU),
+private 3-operand FMA (`madd/msub/nmadd/nmsub.{s,d,ps}` in `SPECIAL2`), and
+`CONFIG_CPU_LOONGSON2F` on Malta without enabling MIPS-IV or Loongson-3 LEXT.
+
+**Reason:** Lets CardDeck X11, `card-launcher`, Fcitx 5 + Rime, and MIPS-III /
+Loongson-2F userspace development and graphical testing continue seamlessly
+when physical YeeLoong 8089 hardware is offline, while keeping all patches
+reproducible inside the repository.
+
 ## Image and data safety
 
 **Decision:** Each target builds into its own Buildroot output directory, and
 hardware deployment preserves existing OS partitions (e.g., YeeLoong Cocreate
-Debian 5.0 remains in PMON boot menu). On QEMU (`qemu-x86_64`), `/root`,
-`/home`, and `/var/lib` live on a separate ext4 data disk (`LABEL=carddeck-data`)
-initialized once by `carddeck-data-init.service` so persistent cards, Rime user
-dictionaries, and settings survive root image rebuilds.
+Debian 5.0 remains in PMON boot menu). On both QEMU targets (`qemu-x86_64` via
+`carddeck-data-init.service` and `qemu-loongson2f` via `S00carddeck-data`),
+`/root`, `/home`, and `/var/lib` live on a separate ext4 data disk
+(`LABEL=carddeck-data`, `data/qemu-<target>.ext4`) initialized once so
+persistent cards, encrypted card envs, Rime user dictionaries, and `~/.bashrc`
+survive root image rebuilds.
 
 **Reason:** Rebuilding or flashing an active filesystem can corrupt or erase
 existing OS data, and separating guest data on QEMU preserves Rime learned

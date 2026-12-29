@@ -1,0 +1,146 @@
+From: Zhen XIN <lone.zen6@gmail.com>
+Subject: [PATCH] target/mips: enable Loongson-2F .g integer ops, fix mod.g sign-extension, and add 3-operand FMA
+
+Loongson-2F (STLS2F01) implements the MIPS III base ISA plus its own
+SPECIAL2 (.g) integer multiply/divide/modulo instructions (defined in
+loong-ext.decode from UM0447) and private 3-operand floating-point
+multiply-add/sub instructions (madd/msub/nmadd/nmsub for .s, .d, and
+.ps) encoded under SPECIAL2 (0x1c) with func 0x18..0x1b and fmt in
+bits 25:21.
+
+Also fix gen_lext_MOD_G() to sign-extend (not zero-extend) 32-bit
+operands for signed mod.g, matching gen_lext_DIV_G().
+
+Enable decode_loong_ext() and the private 3-operand FMA decoder for
+INSN_LOONGSON2F without enabling MIPS IV or Loongson-3 ASE_LEXT.
+
+Upstream: Not submitted
+
+--- a/target/mips/tcg/loong_translate.c
++++ b/target/mips/tcg/loong_translate.c
+@@ -147,8 +147,8 @@
+     gen_load_gpr(t1, rt);
+ 
+     if (!is_double) {
+-        tcg_gen_ext32u_tl(t0, t0);
+-        tcg_gen_ext32u_tl(t1, t1);
++        tcg_gen_ext32s_tl(t0, t0);
++        tcg_gen_ext32s_tl(t1, t1);
+     }
+     tcg_gen_brcondi_tl(TCG_COND_EQ, t1, 0, l1);
+     tcg_gen_brcondi_tl(TCG_COND_NE, t0, is_double ? LLONG_MIN : INT_MIN, l2);
+@@ -256,6 +256,100 @@
+     return gen_lext_MULT_G(s, a->rd, a->rs, a->rt, true);
+ }
+ 
++static bool decode_loongson2f_fma(DisasContext *ctx, uint32_t insn)
++{
++    uint32_t op = extract32(insn, 26, 6);
++    uint32_t fmt = extract32(insn, 21, 5);
++    uint32_t func = extract32(insn, 0, 6);
++    int ft, fs, fd;
++
++    if (op != 0x1c || func < 0x18 || func > 0x1b) {
++        return false;
++    }
++    if (fmt != 0x10 && fmt != 0x11 && fmt != 0x16) {
++        return false;
++    }
++
++    check_cp1_enabled(ctx);
++    ft = extract32(insn, 16, 5);
++    fs = extract32(insn, 11, 5);
++    fd = extract32(insn, 6, 5);
++
++    if (fmt == 0x10) {
++        TCGv_i32 fp0 = tcg_temp_new_i32();
++        TCGv_i32 fp1 = tcg_temp_new_i32();
++        TCGv_i32 fp2 = tcg_temp_new_i32();
++
++        gen_load_fpr32(ctx, fp0, fs);
++        gen_load_fpr32(ctx, fp1, ft);
++        gen_load_fpr32(ctx, fp2, fd);
++        switch (func) {
++        case 0x18:
++            gen_helper_float_madd_s(fp2, tcg_env, fp0, fp1, fp2);
++            break;
++        case 0x19:
++            gen_helper_float_msub_s(fp2, tcg_env, fp0, fp1, fp2);
++            break;
++        case 0x1a:
++            gen_helper_float_nmadd_s(fp2, tcg_env, fp0, fp1, fp2);
++            break;
++        case 0x1b:
++            gen_helper_float_nmsub_s(fp2, tcg_env, fp0, fp1, fp2);
++            break;
++        }
++        gen_store_fpr32(ctx, fp2, fd);
++        return true;
++    }
++
++    if (fmt == 0x16 && !ctx->ps) {
++        gen_reserved_instruction(ctx);
++        return true;
++    }
++    check_cp1_registers(ctx, fd | fs | ft);
++    {
++        TCGv_i64 fp0 = tcg_temp_new_i64();
++        TCGv_i64 fp1 = tcg_temp_new_i64();
++        TCGv_i64 fp2 = tcg_temp_new_i64();
++
++        gen_load_fpr64(ctx, fp0, fs);
++        gen_load_fpr64(ctx, fp1, ft);
++        gen_load_fpr64(ctx, fp2, fd);
++        if (fmt == 0x11) {
++            switch (func) {
++            case 0x18:
++                gen_helper_float_madd_d(fp2, tcg_env, fp0, fp1, fp2);
++                break;
++            case 0x19:
++                gen_helper_float_msub_d(fp2, tcg_env, fp0, fp1, fp2);
++                break;
++            case 0x1a:
++                gen_helper_float_nmadd_d(fp2, tcg_env, fp0, fp1, fp2);
++                break;
++            case 0x1b:
++                gen_helper_float_nmsub_d(fp2, tcg_env, fp0, fp1, fp2);
++                break;
++            }
++        } else {
++            switch (func) {
++            case 0x18:
++                gen_helper_float_madd_ps(fp2, tcg_env, fp0, fp1, fp2);
++                break;
++            case 0x19:
++                gen_helper_float_msub_ps(fp2, tcg_env, fp0, fp1, fp2);
++                break;
++            case 0x1a:
++                gen_helper_float_nmadd_ps(fp2, tcg_env, fp0, fp1, fp2);
++                break;
++            case 0x1b:
++                gen_helper_float_nmsub_ps(fp2, tcg_env, fp0, fp1, fp2);
++                break;
++            }
++        }
++        gen_store_fpr64(ctx, fp2, fd);
++    }
++    return true;
++}
++
+ bool decode_ext_loongson(DisasContext *ctx, uint32_t insn)
+ {
+     if (!decode_64bit_enabled(ctx)) {
+@@ -264,7 +358,12 @@
+     if ((ctx->insn_flags & INSN_LOONGSON2E) && decode_godson2(ctx, ctx->opcode)) {
+         return true;
+     }
+-    if ((ctx->insn_flags & ASE_LEXT) && decode_loong_ext(ctx, ctx->opcode)) {
++    if ((ctx->insn_flags & (INSN_LOONGSON2F | ASE_LEXT)) &&
++        decode_loong_ext(ctx, ctx->opcode)) {
++        return true;
++    }
++    if ((ctx->insn_flags & INSN_LOONGSON2F) &&
++        decode_loongson2f_fma(ctx, ctx->opcode)) {
+         return true;
+     }
+     return false;

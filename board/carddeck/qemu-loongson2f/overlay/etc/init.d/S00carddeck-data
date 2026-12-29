@@ -1,0 +1,44 @@
+#!/bin/sh
+set -eu
+
+case "${1:-start}" in
+  start)
+    printf "Mounting CardDeck persistent data: "
+    mkdir -p /persist
+    i=0
+    while [ "$i" -lt 25 ]; do
+        if mount -t ext4 LABEL=carddeck-data /persist 2>/dev/null; then
+            break
+        fi
+        sleep 0.2
+        i=$((i + 1))
+    done
+    if ! grep -qs ' /persist ' /proc/mounts; then
+        echo "FAIL (missing ext4 data disk with LABEL=carddeck-data)"
+        exit 1
+    fi
+    if [ ! -f /persist/.carddeck-initialized ]; then
+        mkdir -p /persist/root /persist/home /persist/var-lib
+        chmod 0700 /persist/root
+        cp -a /root/. /persist/root/ 2>/dev/null || true
+        cp -a /home/. /persist/home/ 2>/dev/null || true
+        cp -a /var/lib/. /persist/var-lib/ 2>/dev/null || true
+        touch /persist/.carddeck-initialized
+    fi
+    if [ -d /usr/share/carddeck/skill ] && [ ! -e /persist/root/.agents/skills/carddeck ]; then
+        mkdir -p /persist/root/.agents/skills
+        ln -sfn /usr/share/carddeck/skill /persist/root/.agents/skills/carddeck
+    fi
+    mkdir -p /root /home /var/lib
+    mount --bind /persist/root /root
+    mount --bind /persist/home /home
+    mount --bind /persist/var-lib /var/lib
+    echo "OK"
+    ;;
+  stop)
+    umount /var/lib 2>/dev/null || true
+    umount /home 2>/dev/null || true
+    umount /root 2>/dev/null || true
+    umount /persist 2>/dev/null || true
+    ;;
+esac
