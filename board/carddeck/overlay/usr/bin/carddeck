@@ -3,6 +3,7 @@ set -eu
 
 STATE_DIR=${CARDDECK_STATE_DIR:-/var/lib/carddeck}
 SKILL_DIR=${CARDDECK_SKILL_DIR:-/usr/share/carddeck/skill}
+USER_DEFS_DIR=${CARDDECK_USER_DEFS_DIR:-${HOME:-/root}/.config/carddeck/cards.d}
 
 detect_stack() {
     if [ -n "${WAYLAND_DISPLAY:-}" ] || [ -x /usr/bin/sway ]; then
@@ -105,7 +106,221 @@ cmd_cards() {
             exec card-launcher --open "$@"
             ;;
         *)
-            printf 'Usage: carddeck cards [list | open [--singleton KEY] [--title TITLE] [--cwd DIR] -- CMD ...]\n' >&2
+            printf 'Usage: carddeck cards [list | open [--singleton KEY] [--title TITLE] [--cwd DIR] [--ephemeral] -- CMD ...]\n' >&2
+            exit 2
+            ;;
+    esac
+}
+
+parse_def_field() {
+    awk -F= -v k="$2" '$0 !~ /^[[:space:]]*#/ && $1 == k {sub(/^[^=]*=/, ""); gsub(/^[[:space:]]+/, ""); print; exit}' "$1"
+}
+
+cmd_defs() {
+    sub=${1:-list}
+    [ "$#" -gt 0 ] && shift
+    case "$sub" in
+        list)
+            json=0
+            [ "${1:-}" = "--json" ] && json=1
+            ids=""
+            if [ -d "$USER_DEFS_DIR" ]; then
+                for f in "$USER_DEFS_DIR"/*.card; do
+                    [ -f "$f" ] || continue
+                    base=$(basename "$f" .card)
+                    ids="$ids $base"
+                done
+            fi
+            ids=$(printf '%s\n' $ids | sed '/^$/d' | sort)
+            [ "$json" -eq 1 ] && printf '['
+            first=1
+            for id in $ids; do
+                file="$USER_DEFS_DIR/$id.card"
+                hidden=$(parse_def_field "$file" hidden || true)
+                name=$(parse_def_field "$file" name || true)
+                [ -n "$name" ] || name="$id"
+                key=$(parse_def_field "$file" key || true)
+                cmd=$(parse_def_field "$file" cmd || true)
+                cwd=$(parse_def_field "$file" cwd || true)
+                persistent=$(parse_def_field "$file" persistent || true)
+                [ -n "$persistent" ] || persistent=true
+                singleton=$(parse_def_field "$file" singleton || true)
+                [ -n "$singleton" ] || singleton=false
+                if [ "$json" -eq 1 ]; then
+                    [ "$first" -eq 1 ] || printf ','
+                    first=0
+                    printf '{"id":"%s","name":"%s","key":"%s","cmd":"%s","cwd":"%s","persistent":"%s","singleton":"%s","hidden":%s}' \
+                        "$(json_escape "$id")" "$(json_escape "$name")" \
+                        "$(json_escape "$key")" "$(json_escape "$cmd")" "$(json_escape "$cwd")" \
+                        "$(json_escape "$persistent")" "$(json_escape "$singleton")" \
+                        "$([ "$hidden" = "true" ] && printf true || printf false)"
+                else
+                    [ "$hidden" = "true" ] && continue
+                    printf '%s\t[%s]\t%s\t%s\tpersistent=%s\n' "$id" "${key:- }" "$name" "$cmd" "$persistent"
+                fi
+            done
+            [ "$json" -eq 1 ] && printf ']\n'
+            ;;
+        define)
+            id=${1:-}
+            [ -n "$id" ] || { printf 'Usage: carddeck defs define <id> --name <name> [--key <k>] [--cwd <dir>] [--persistent|--ephemeral] [--singleton] -- <cmd...>\n' >&2; exit 2; }
+            shift
+            case "$id" in *[!A-Za-z0-9._-]*) printf 'Invalid definition id: %s\n' "$id" >&2; exit 2 ;; esac
+            name="$id"; title=""; key=""; cwd=""; persistent="true"; singleton="false"
+            while [ "$#" -gt 0 ]; do
+                case "$1" in
+                    --name) name=${2:?}; shift 2 ;;
+                    --title) title=${2:?}; shift 2 ;;
+                    --key) key=${2:?}; shift 2 ;;
+                    --cwd) cwd=${2:?}; shift 2 ;;
+                    --persistent) persistent="true"; shift ;;
+                    --ephemeral) persistent="false"; shift ;;
+                    --singleton) singleton="true"; shift ;;
+                    --) shift; break ;;
+                    *) break ;;
+                esac
+            done
+            [ "$#" -gt 0 ] || { printf 'Missing command after --\n' >&2; exit 2; }
+            cmd_line=""
+            for arg in "$@"; do
+                case "$arg" in
+                    "")
+                        cmd_line="${cmd_line:+$cmd_line }\"\""
+                        ;;
+                    *[[:space:]\"\'\\]*)
+                        esc=$(printf '%s' "$arg" | sed 's/\\/\\\\/g; s/"/\\"/g')
+                        cmd_line="${cmd_line:+$cmd_line }\"$esc\""
+                        ;;
+                    *)
+                        cmd_line="${cmd_line:+$cmd_line }$arg"
+                        ;;
+                esac
+            done
+            mkdir -p "$USER_DEFS_DIR"
+            out="$USER_DEFS_DIR/$id.card"
+            {
+                printf 'name=%s\n' "$name"
+                [ -n "$title" ] && printf 'title=%s\n' "$title"
+                [ -n "$key" ] && printf 'key=%s\n' "$key"
+                printf 'cmd=%s\n' "$cmd_line"
+                [ -n "$cwd" ] && printf 'cwd=%s\n' "$cwd"
+                printf 'persistent=%s\n' "$persistent"
+                printf 'singleton=%s\n' "$singleton"
+            } > "$out"
+            printf 'Defined %s\n' "$out"
+            ;;
+        remove)
+            id=${1:-}
+            [ -n "$id" ] || { printf 'Usage: carddeck defs remove <id>\n' >&2; exit 2; }
+            case "$id" in *[!A-Za-z0-9._-]*) printf 'Invalid definition id: %s\n' "$id" >&2; exit 2 ;; esac
+            if [ -f "$USER_DEFS_DIR/$id.card" ]; then
+                rm -f "$USER_DEFS_DIR/$id.card"
+                printf 'Removed user definition %s\n' "$id"
+            else
+                printf 'Definition not found: %s\n' "$id" >&2
+                exit 1
+            fi
+            ;;
+        *)
+            printf 'Usage: carddeck defs [list [--json] | define <id> ... -- <cmd...> | remove <id>]\n' >&2
+            exit 2
+            ;;
+    esac
+}
+
+cmd_shortcuts() {
+    sub=${1:-list}
+    [ "$#" -gt 0 ] && shift
+    sc_root="$STATE_DIR/shortcuts"
+    min_runs=${CARDDECK_SHORTCUT_MIN_RUNS:-2}
+    fade_days=${CARDDECK_SHORTCUT_FADE_DAYS:-30}
+    fade_sec=$((fade_days * 86400))
+    now_sec=$(date +%s 2>/dev/null || printf '0')
+    case "$sub" in
+        list)
+            json=0
+            [ "${1:-}" = "--json" ] && json=1
+            [ "$json" -eq 1 ] && printf '['
+            first=1
+            if [ -d "$sc_root" ]; then
+                for d in "$sc_root"/*; do
+                    [ -d "$d" ] && [ -r "$d/meta" ] && [ -r "$d/argv" ] || continue
+                    id=$(basename "$d")
+                    title=$(cat "$d/title" 2>/dev/null || printf '%s' "$id")
+                    cwd=$(cat "$d/cwd" 2>/dev/null || printf '')
+                    count=$(parse_def_field "$d/meta" count || printf '0')
+                    first_used=$(parse_def_field "$d/meta" first_used || printf '0')
+                    last_used=$(parse_def_field "$d/meta" last_used || printf '0')
+                    cmd_str=$(tr '\0' ' ' < "$d/argv" | sed 's/ *$//')
+                    status="learning"
+                    if [ "$count" -ge "$min_runs" ]; then
+                        if [ "$last_used" -gt 0 ] && [ $((now_sec - last_used)) -gt "$fade_sec" ]; then
+                            status="faded"
+                        else
+                            status="active"
+                        fi
+                    fi
+                    if [ "$json" -eq 1 ]; then
+                        [ "$first" -eq 1 ] || printf ','
+                        first=0
+                        printf '{"id":"%s","title":"%s","cmd":"%s","cwd":"%s","count":%s,"first_used":%s,"last_used":%s,"status":"%s"}' \
+                            "$(json_escape "$id")" "$(json_escape "$title")" "$(json_escape "$cmd_str")" \
+                            "$(json_escape "$cwd")" "$count" "$first_used" "$last_used" "$status"
+                    else
+                        printf '%s\t%s\tx%s\t%s\t%s\t%s\n' "$id" "$status" "$count" "$title" "$cwd" "$cmd_str"
+                    fi
+                done
+            fi
+            [ "$json" -eq 1 ] && printf ']\n'
+            ;;
+        promote)
+            id=${1:-}
+            [ -n "$id" ] || { printf 'Usage: carddeck shortcuts promote <id> [--name <name>] [--key <k>] [--persistent|--ephemeral]\n' >&2; exit 2; }
+            shift
+            case "$id" in *[!A-Za-z0-9._-]*) printf 'Invalid shortcut id: %s\n' "$id" >&2; exit 2 ;; esac
+            d="$sc_root/$id"
+            [ -d "$d" ] && [ -r "$d/argv" ] || { printf 'Shortcut not found: %s\n' "$id" >&2; exit 1; }
+            name=$(cat "$d/title" 2>/dev/null || printf '%s' "$id")
+            key=""; persistent="false"
+            while [ "$#" -gt 0 ]; do
+                case "$1" in
+                    --name) name=${2:?}; shift 2 ;;
+                    --key) key=${2:?}; shift 2 ;;
+                    --persistent) persistent="true"; shift ;;
+                    --ephemeral) persistent="false"; shift ;;
+                    *) shift ;;
+                esac
+            done
+            cwd=$(cat "$d/cwd" 2>/dev/null || printf '')
+            cmd_line=$(tr '\0' '\n' < "$d/argv" | awk '{
+                s=$0
+                if (s == "") { s = "\"\"" }
+                else if (s ~ /[[:space:]"\\'\'']/) { gsub(/\\/, "\\\\", s); gsub(/"/, "\\\"", s); s="\"" s "\"" }
+                out = (NR == 1 ? s : out " " s)
+            } END{print out}')
+            mkdir -p "$USER_DEFS_DIR"
+            out="$USER_DEFS_DIR/50-$id.card"
+            {
+                printf 'name=%s\n' "$name"
+                [ -n "$key" ] && printf 'key=%s\n' "$key"
+                printf 'cmd=%s\n' "$cmd_line"
+                [ -n "$cwd" ] && printf 'cwd=%s\n' "$cwd"
+                printf 'persistent=%s\n' "$persistent"
+                printf 'singleton=true\n'
+            } > "$out"
+            printf 'Promoted shortcut %s to %s\n' "$id" "$out"
+            ;;
+        forget)
+            id=${1:-}
+            [ -n "$id" ] || { printf 'Usage: carddeck shortcuts forget <id>\n' >&2; exit 2; }
+            case "$id" in *[!A-Za-z0-9._-]*) printf 'Invalid shortcut id: %s\n' "$id" >&2; exit 2 ;; esac
+            d="$sc_root/$id"
+            [ -d "$d" ] || { printf 'Shortcut not found: %s\n' "$id" >&2; exit 1; }
+            rm -rf "$d"
+            printf 'Forgot shortcut %s\n' "$id"
+            ;;
+        *)
+            printf 'Usage: carddeck shortcuts [list [--json] | promote <id> ... | forget <id>]\n' >&2
             exit 2
             ;;
     esac
@@ -162,7 +377,11 @@ CardDeck CLI
 
 Usage:
   carddeck info [--json]          Show display stack, shell, cards, IME, and override paths
-  carddeck cards [list|open ...]  List or open persistent managed cards
+  carddeck cards [list|open ...]  List or open managed cards
+  carddeck defs [list|define|remove]
+                                  List, define, or hide Card Definitions (.card)
+  carddeck shortcuts [list|promote|forget]
+                                  Inspect, promote, or forget auto-learned TUI shortcuts
   carddeck im [status|toggle|on|off]
                                   Inspect or toggle Fcitx 5 + Rime input method
   carddeck reload [terminal|fonts]
@@ -172,11 +391,13 @@ EOF
 }
 
 case "${1:-help}" in
-    info)   shift; cmd_info "$@" ;;
-    cards)  shift; cmd_cards "$@" ;;
-    im)     shift; cmd_im "$@" ;;
-    reload) shift; cmd_reload "$@" ;;
-    docs)   cmd_docs ;;
+    info)      shift; cmd_info "$@" ;;
+    cards)     shift; cmd_cards "$@" ;;
+    defs)      shift; cmd_defs "$@" ;;
+    shortcuts) shift; cmd_shortcuts "$@" ;;
+    im)        shift; cmd_im "$@" ;;
+    reload)    shift; cmd_reload "$@" ;;
+    docs)      cmd_docs ;;
     help|-h|--help) cmd_help ;;
     *)
         printf 'Unknown command: %s\n\n' "$1" >&2

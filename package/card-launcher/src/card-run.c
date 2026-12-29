@@ -498,7 +498,8 @@ static int run_save_env(const char *card_id)
 	return ok ? 0 : 1;
 }
 
-static int decrypt_file_to_stdout(const char *enc_path)
+static bool decrypt_file_alloc(const char *enc_path,
+		uint8_t **plain_out, size_t *len_out)
 {
 	uint8_t key[ENV_KEY_LEN];
 	uint8_t mac_block[64];
@@ -506,19 +507,22 @@ static int decrypt_file_to_stdout(const char *enc_path)
 	struct stat st;
 	int fd;
 
+	*plain_out = NULL;
+	*len_out = 0;
+
 	fd = open(enc_path, O_RDONLY);
 	if (fd < 0)
-		return errno == ENOENT ? 0 : 1;
+		return false;
 	if (fstat(fd, &st) != 0 || st.st_size < (off_t)(ENV_MAGIC_LEN + ENV_NONCE_LEN + ENV_TAG_LEN) ||
 			st.st_size > (off_t)(ENV_MAGIC_LEN + ENV_NONCE_LEN + ENV_TAG_LEN + ENV_MAX_SIZE)) {
 		close(fd);
-		return 1;
+		return false;
 	}
 	size_t total = (size_t)st.st_size;
-	uint8_t *buf = malloc(total);
+	uint8_t *buf = malloc(total + 1);
 	if (!buf) {
 		close(fd);
-		return 1;
+		return false;
 	}
 	size_t got = 0;
 	while (got < total) {
@@ -528,7 +532,7 @@ static int decrypt_file_to_stdout(const char *enc_path)
 				continue;
 			free(buf);
 			close(fd);
-			return 1;
+			return false;
 		}
 		got += (size_t)n;
 	}
@@ -536,7 +540,7 @@ static int decrypt_file_to_stdout(const char *enc_path)
 
 	if (memcmp(buf, ENV_MAGIC, ENV_MAGIC_LEN) != 0 || !load_or_create_key(key, false)) {
 		free(buf);
-		return 1;
+		return false;
 	}
 	const uint8_t *nonce = buf + ENV_MAGIC_LEN;
 	const uint8_t *tag = buf + ENV_MAGIC_LEN + ENV_NONCE_LEN;
@@ -551,22 +555,44 @@ static int decrypt_file_to_stdout(const char *enc_path)
 		diff |= expected[i] ^ tag[i];
 	if (diff != 0) {
 		free(buf);
-		return 1;
+		return false;
 	}
 
 	chacha20_xor(key, nonce, 1, cipher, clen);
+	uint8_t *plain = malloc(clen + 1);
+	if (!plain) {
+		free(buf);
+		return false;
+	}
+	memcpy(plain, cipher, clen);
+	plain[clen] = '\0';
+	free(buf);
+	*plain_out = plain;
+	*len_out = clen;
+	return true;
+}
+
+static int decrypt_file_to_stdout(const char *enc_path)
+{
+	uint8_t *plain = NULL;
+	size_t clen = 0;
+
+	if (access(enc_path, F_OK) != 0 && errno == ENOENT)
+		return 0;
+	if (!decrypt_file_alloc(enc_path, &plain, &clen))
+		return 1;
 	size_t written = 0;
 	while (written < clen) {
-		ssize_t n = write(STDOUT_FILENO, cipher + written, clen - written);
+		ssize_t n = write(STDOUT_FILENO, plain + written, clen - written);
 		if (n <= 0) {
 			if (n < 0 && errno == EINTR)
 				continue;
-			free(buf);
+			free(plain);
 			return 1;
 		}
 		written += (size_t)n;
 	}
-	free(buf);
+	free(plain);
 	return 0;
 }
 
@@ -628,11 +654,11 @@ static bool load_argv(const char *path, char **raw_out, char ***argv_out)
 	}
 	raw[nread] = '\0';
 
+	if (raw[0] == '\0') {
+		free(raw);
+		return false;
+	}
 	for (size_t i = 0; i < nread; ) {
-		if (raw[i] == '\0') {
-			i++;
-			continue;
-		}
 		count++;
 		i += strlen(raw + i) + 1;
 	}
@@ -647,10 +673,6 @@ static bool load_argv(const char *path, char **raw_out, char ***argv_out)
 	}
 	size_t idx = 0;
 	for (size_t i = 0; i < nread && idx < count; ) {
-		if (raw[i] == '\0') {
-			i++;
-			continue;
-		}
 		argv[idx++] = raw + i;
 		i += strlen(raw + i) + 1;
 	}
@@ -701,9 +723,19 @@ static bool format_proc_label(pid_t pid, char *out, size_t size)
 					strcmp(name, "ash") == 0 ||
 					strcmp(name, "dash") == 0 ||
 					strcmp(name, "zsh") == 0);
-			if (arg1 && !(is_shell && arg1[0] == '-'))
-				snprintf(out, size, "%s %s", name, arg1);
-			else
+			bool is_interp = (strncmp(name, "python", 6) == 0 ||
+					strcmp(name, "node") == 0 ||
+					strcmp(name, "ruby") == 0 ||
+					strcmp(name, "perl") == 0);
+			if (arg1 && !(is_shell && arg1[0] == '-')) {
+				const char *disp1 = arg1;
+				if (is_interp) {
+					const char *s1 = strrchr(arg1, '/');
+					if (s1 && s1[1])
+						disp1 = s1 + 1;
+				}
+				snprintf(out, size, "%s %s", name, disp1);
+			} else
 				snprintf(out, size, "%s", name);
 
 			for (char *p = out; *p; p++) {
@@ -783,6 +815,7 @@ struct fg_resume_state {
 	struct timespec since;
 	enum resume_mode saved_mode;
 	bool is_tui;
+	bool shortcut_recorded;
 	unsigned int clear_ticks;
 	char argv_path[PATH_MAX];
 	char mode_path[PATH_MAX];
@@ -956,6 +989,179 @@ static void save_resume_env(pid_t fg, const char *env_enc_path)
 	free(filtered);
 }
 
+static bool is_shell_name(const char *arg0)
+{
+	if (!arg0 || !*arg0)
+		return false;
+	if (*arg0 == '-')
+		arg0++;
+	const char *slash = strrchr(arg0, '/');
+	const char *name = slash ? slash + 1 : arg0;
+	return strcmp(name, "bash") == 0 || strcmp(name, "sh") == 0 ||
+		strcmp(name, "ash") == 0 || strcmp(name, "dash") == 0 ||
+		strcmp(name, "zsh") == 0;
+}
+
+static long get_shortcut_min_runs(void)
+{
+	const char *env = getenv("CARDDECK_SHORTCUT_MIN_RUNS");
+
+	if (env && *env) {
+		char *end = NULL;
+		long val = strtol(env, &end, 10);
+		if (end != env && val >= 1 && val <= 1000)
+			return val;
+	}
+	return 2;
+}
+
+static bool mkdir_p_mode(const char *path, mode_t mode)
+{
+	char tmp[PATH_MAX];
+	size_t len = strlen(path);
+
+	if (len == 0 || len >= sizeof(tmp))
+		return false;
+	memcpy(tmp, path, len + 1);
+	for (char *p = tmp + 1; *p; p++) {
+		if (*p == '/') {
+			*p = '\0';
+			if (mkdir(tmp, mode) != 0 && errno != EEXIST)
+				return false;
+			*p = '/';
+		}
+	}
+	return mkdir(tmp, mode) == 0 || errno == EEXIST;
+}
+
+static uint64_t fnv1a_64_update(uint64_t h, const uint8_t *data, size_t len)
+{
+	for (size_t i = 0; i < len; i++) {
+		h ^= (uint64_t)data[i];
+		h *= 1099511628211ULL;
+	}
+	return h;
+}
+
+static void record_learned_shortcut(pid_t child, pid_t fg,
+		const uint8_t *cmd, size_t cmd_len)
+{
+	char cwd[PATH_MAX] = "";
+	char proc_path[64];
+	char title[64] = "";
+	char sc_dir[PATH_MAX];
+	char path[PATH_MAX];
+	ssize_t n;
+
+	if (!cmd || cmd_len == 0 || is_shell_name((const char *)cmd))
+		return;
+
+	snprintf(proc_path, sizeof(proc_path), "/proc/%ld/cwd", (long)fg);
+	n = readlink(proc_path, cwd, sizeof(cwd) - 1);
+	if (n <= 0) {
+		snprintf(proc_path, sizeof(proc_path), "/proc/%ld/cwd", (long)child);
+		n = readlink(proc_path, cwd, sizeof(cwd) - 1);
+	}
+	if (n > 0 && (size_t)n < sizeof(cwd))
+		cwd[n] = '\0';
+	else {
+		const char *home = getenv("HOME");
+		snprintf(cwd, sizeof(cwd), "%s", (home && *home) ? home : "/");
+	}
+
+	if (!format_proc_label(fg, title, sizeof(title)))
+		return;
+
+	/* Deterministic 64-bit FNV-1a ID over (argv, cwd) */
+	uint64_t hash = 14695981039346656037ULL;
+	uint8_t sep = 0xff;
+	hash = fnv1a_64_update(hash, cmd, cmd_len);
+	hash = fnv1a_64_update(hash, &sep, 1);
+	hash = fnv1a_64_update(hash, (const uint8_t *)cwd, strlen(cwd));
+
+	if (snprintf(sc_dir, sizeof(sc_dir), "%s/shortcuts/%016llx",
+			state_dir(), (unsigned long long)hash) >= (int)sizeof(sc_dir))
+		return;
+	if (!mkdir_p_mode(sc_dir, 0700))
+		return;
+
+	long long now_sec = (long long)time(NULL);
+	long long count = 0;
+	long long first_used = now_sec;
+	if (snprintf(path, sizeof(path), "%s/meta", sc_dir) < (int)sizeof(path)) {
+		FILE *mf = fopen(path, "r");
+		if (mf) {
+			char line[128];
+			while (fgets(line, sizeof(line), mf)) {
+				long long val = 0;
+				if (sscanf(line, "count=%lld", &val) == 1 && val > 0)
+					count = val;
+				else if (sscanf(line, "first_used=%lld", &val) == 1 && val > 0)
+					first_used = val;
+			}
+			fclose(mf);
+		}
+	}
+	count++;
+
+	char line[PATH_MAX];
+	if (snprintf(path, sizeof(path), "%s/title", sc_dir) < (int)sizeof(path)) {
+		int len = snprintf(line, sizeof(line), "%s\n", title);
+		if (len > 0 && (size_t)len < sizeof(line))
+			write_file_atomic(path, line, (size_t)len);
+	}
+	if (snprintf(path, sizeof(path), "%s/argv", sc_dir) < (int)sizeof(path))
+		write_file_atomic_mode(path, cmd, cmd_len, 0600);
+	if (snprintf(path, sizeof(path), "%s/cwd", sc_dir) < (int)sizeof(path)) {
+		int len = snprintf(line, sizeof(line), "%s\n", cwd);
+		if (len > 0 && (size_t)len < sizeof(line))
+			write_file_atomic(path, line, (size_t)len);
+	}
+	if (snprintf(path, sizeof(path), "%s/env.enc", sc_dir) < (int)sizeof(path))
+		save_resume_env(fg, path);
+	if (snprintf(path, sizeof(path), "%s/meta", sc_dir) < (int)sizeof(path)) {
+		int len = snprintf(line, sizeof(line),
+			"count=%lld\nfirst_used=%lld\nlast_used=%lld\n",
+			count, first_used, now_sec);
+		if (len > 0 && (size_t)len < sizeof(line))
+			write_file_atomic(path, line, (size_t)len);
+	}
+
+	if (count >= get_shortcut_min_runs())
+		notify_launcher();
+}
+
+static void apply_launch_env(const char *enc_path)
+{
+	uint8_t *plain = NULL;
+	size_t len = 0;
+
+	if (!decrypt_file_alloc(enc_path, &plain, &len))
+		return;
+
+	size_t i = 0;
+	while (i < len) {
+		size_t start = i;
+		while (i < len && plain[i] != '\0')
+			i++;
+		size_t elen = i - start;
+		if (i < len && plain[i] == '\0')
+			i++;
+		if (elen == 0)
+			continue;
+		char *entry = (char *)(plain + start);
+		char *eq = memchr(entry, '=', elen);
+		if (!eq || eq == entry)
+			continue;
+		size_t klen = (size_t)(eq - entry);
+		if (is_volatile_env_key(entry, klen))
+			continue;
+		*eq = '\0';
+		setenv(entry, eq + 1, 1);
+	}
+	free(plain);
+}
+
 static void clear_resume_state(struct fg_resume_state *res)
 {
 	if (res->saved_mode != RESUME_NONE) {
@@ -966,6 +1172,7 @@ static void clear_resume_state(struct fg_resume_state *res)
 	}
 	res->tracked_fg = 0;
 	res->is_tui = false;
+	res->shortcut_recorded = false;
 	res->clear_ticks = 0;
 }
 
@@ -1010,6 +1217,7 @@ static void sync_child_resume(pid_t child, struct fg_resume_state *res,
 		res->tracked_fg = fg;
 		res->since = now;
 		res->is_tui = false;
+		res->shortcut_recorded = false;
 		if (res->saved_mode != RESUME_NONE) {
 			unlink(res->argv_path);
 			unlink(res->mode_path);
@@ -1051,14 +1259,21 @@ static void sync_child_resume(pid_t child, struct fg_resume_state *res,
 	}
 
 	bool ok = write_file_atomic_mode(res->argv_path, cmd, cmd_len, 0600);
-	free(cmd);
-	if (!ok)
+	if (!ok) {
+		free(cmd);
 		return;
+	}
 
-	if (want == RESUME_AUTO)
+	if (want == RESUME_AUTO) {
 		save_resume_env(fg, res->env_path);
-	else
+		if (!res->shortcut_recorded) {
+			record_learned_shortcut(child, fg, cmd, cmd_len);
+			res->shortcut_recorded = true;
+		}
+	} else {
 		unlink(res->env_path);
+	}
+	free(cmd);
 
 	const char *mode_str = (want == RESUME_AUTO) ? "auto\n" : "hint\n";
 	if (write_file_atomic(res->mode_path, mode_str, strlen(mode_str)))
@@ -1260,6 +1475,7 @@ int main(int argc, char **argv)
 			continue;
 		}
 		if (child == 0) {
+			char launch_env[PATH_MAX];
 			signal(SIGINT, SIG_DFL);
 			signal(SIGQUIT, SIG_DFL);
 			signal(SIGTERM, SIG_DFL);
@@ -1268,6 +1484,9 @@ int main(int argc, char **argv)
 			signal(SIGPIPE, SIG_DFL);
 			signal(SIGUSR1, SIG_DFL);
 			signal(SIGUSR2, SIG_DFL);
+			if (snprintf(launch_env, sizeof(launch_env), "%s/launch-env.enc",
+					card_dir) < (int)sizeof(launch_env))
+				apply_launch_env(launch_env);
 			execvp(cmd_argv[0], cmd_argv);
 			fprintf(stderr, "card-run: failed to execute '%s': %s\n",
 				cmd_argv[0], strerror(errno));

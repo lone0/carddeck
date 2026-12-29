@@ -186,12 +186,23 @@ modules are not included.
 program that combines the system dashboard (board/CPU model including MIPS
 `/proc/cpuinfo`, online CPU count, `/proc` uptime/load/CPU/memory updated in
 place) with persistent card lifecycle management:
-- **Parent-process ownership:** `card-launcher` is the direct parent of every
-  managed card terminal (`foot` on Wayland, `xterm` on X11 via a thin
-  display-stack `/usr/bin/carddeck-wm` adapter). Launcher buttons (e.g.,
-  `[ Open btop ]` / `b`, deduplicated by singleton key) and WM keybindings
-  (`Alt+Enter` calling `card-launcher --open ...` over a local Unix socket)
-  both spawn terminals through `card-launcher`.
+- **Parent-process ownership & Card Definitions:** `card-launcher` is the direct
+  parent of every managed card terminal (`foot` on Wayland, `xterm` on X11 via
+  the display-stack `/usr/bin/carddeck-wm` adapter). There are strictly two
+  kinds of **Card Definitions** on the launcher:
+  1. **User-defined (`~/.config/carddeck/cards.d/*.card`):** Defined by the user
+     or the user's AI agent (`carddeck defs define ...`); stay until removed.
+  2. **Auto-learned (`/var/lib/carddeck/shortcuts/<hash>/`):** Recorded by
+     `card-run` at the 15 s TUI dwell event with encrypted `env.enc`, promoted
+     after 2 qualifying runs, and fading out after 30 idle days (none eternal).
+     On fresh install, `Shell` and `btop` are pre-learned once as ordinary
+     shortcuts so they follow the exact same card persistence and fade-out
+     lifecycle as any other learned shortcut.
+  Definitions may also set `persistent=false` for ephemeral cards omitted from
+  `deck`. WM keybindings (`Alt+Enter` calling `card-launcher --open ...` over a
+  local Unix socket) also spawn terminals through `card-launcher`. Both
+  `card-launcher` and `card-run` are purely event-driven (DECSET 1004 focus
+  pause + `SIGCHLD`/`SIGUSR1`/`SIGUSR2` self-pipes, zero background polling).
 - **Persistent state (`/var/lib/carddeck/`):** Stores the ordered `deck` list,
   monotonic `next-id`, and per-card directories `cards/<id>/{title,argv,cwd[,singleton]}`
   using atomic `tmp` + `fsync` + `rename` writes. On boot, `card-launcher`
