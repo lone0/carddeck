@@ -146,3 +146,83 @@ class CardDeckCliAndSkillTests(unittest.TestCase):
                 os.close(slave)
             self.assertIn(b"AGENT_CUSTOM_PROMPT>", output)
             self.assertIn(b"PC:_carddeck_save_env", output)
+
+    def test_defs_and_shortcuts_list_text_mode_exit_zero_and_json_control_chars(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            state = root / "state"
+            defs_dir = root / "defs"
+            state.mkdir()
+            defs_dir.mkdir()
+            env = dict(
+                os.environ,
+                CARDDECK_STATE_DIR=str(state),
+                CARDDECK_USER_DEFS_DIR=str(defs_dir),
+                CARDDECK_SKILL_DIR=str(SKILL_DIR),
+            )
+
+            # Empty text-mode lists must exit 0
+            for args in (["defs", "list"], ["shortcuts", "list"]):
+                res = subprocess.run(
+                    [str(CLI), *args],
+                    env=env, capture_output=True, text=True, timeout=5,
+                )
+                self.assertEqual(res.returncode, 0, f"{args}: {res.stderr}")
+
+            # Define card with tab, ESC, backslash, and quote in fields
+            tricky_name = 'Tab\tName\\"\x1b[0m'
+            tricky_cwd = '/tmp/dir\twith"quote\\end'
+            subprocess.run(
+                [
+                    str(CLI), "defs", "define", "tricky",
+                    "--name", tricky_name,
+                    "--cwd", tricky_cwd,
+                    "--", "/bin/echo", "a\tb",
+                ],
+                env=env, capture_output=True, text=True, check=True, timeout=5,
+            )
+
+            # Text-mode defs list exits 0 when populated
+            res_text = subprocess.run(
+                [str(CLI), "defs", "list"],
+                env=env, capture_output=True, text=True, timeout=5,
+            )
+            self.assertEqual(res_text.returncode, 0, res_text.stderr)
+            self.assertIn("tricky", res_text.stdout)
+
+            # JSON defs list produces valid JSON preserving control chars
+            res_json = subprocess.run(
+                [str(CLI), "defs", "list", "--json"],
+                env=env, capture_output=True, text=True, check=True, timeout=5,
+            )
+            defs = json.loads(res_json.stdout)
+            self.assertEqual(len(defs), 1)
+            self.assertEqual(defs[0]["id"], "tricky")
+            self.assertEqual(defs[0]["name"], tricky_name)
+            self.assertEqual(defs[0]["cwd"], tricky_cwd)
+
+            # Shortcut with control characters in title, cwd, and argv
+            sc_dir = state / "shortcuts" / "sc1"
+            sc_dir.mkdir(parents=True)
+            sc_title = 'Title\t\r\n\x01\x1f\\"'
+            sc_cwd = '/tmp/sc\tdir'
+            (sc_dir / "title").write_text(sc_title)
+            (sc_dir / "cwd").write_text(sc_cwd)
+            (sc_dir / "argv").write_bytes(b"/bin/echo\x00hello\tworld\x00")
+            (sc_dir / "meta").write_text("count=3\nfirst_used=100\nlast_used=200\n")
+
+            sc_text = subprocess.run(
+                [str(CLI), "shortcuts", "list"],
+                env=env, capture_output=True, text=True, timeout=5,
+            )
+            self.assertEqual(sc_text.returncode, 0, sc_text.stderr)
+
+            sc_json = subprocess.run(
+                [str(CLI), "shortcuts", "list", "--json"],
+                env=env, capture_output=True, text=True, check=True, timeout=5,
+            )
+            shortcuts = json.loads(sc_json.stdout)
+            self.assertEqual(len(shortcuts), 1)
+            self.assertEqual(shortcuts[0]["title"], sc_title)
+            self.assertEqual(shortcuts[0]["cwd"], sc_cwd)
+            self.assertEqual(shortcuts[0]["cmd"], "/bin/echo hello\tworld")
