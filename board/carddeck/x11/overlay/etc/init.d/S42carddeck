@@ -40,6 +40,7 @@ case "$1" in
     fi
     [ -x /usr/bin/fc-cache ] && fc-cache -s 2>/dev/null
     [ -f /etc/X11/Xresources ] && xrdb -load /etc/X11/Xresources 2>/dev/null
+    [ -f /root/.Xresources ] && xrdb -merge /root/.Xresources 2>/dev/null
     xsetroot -solid "#0d1117" 2>/dev/null
     if [ -x /usr/bin/fcitx5 ]; then
         LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 \

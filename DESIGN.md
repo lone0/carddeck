@@ -240,6 +240,22 @@ and recoverable across reboots. Cross-compiles identically for `x86_64` and
 `tmux 3.6b` and `ratpoison 1.4.9` start cleanly on every boot without
 locale-related exits.
 
+## On-device CLI and self-service agent skill
+
+**Decision:** Every image installs a lightweight POSIX CLI (`/usr/bin/carddeck`:
+`info [--json]`, `cards`, `im`, `reload`, `docs`) and a concise on-device skill
+under `/usr/share/carddeck/skill/` (`SKILL.md`, `cards.md`, `shell.md`, plus a
+display-stack-specific `display.md` layered by `wayland/overlay` or
+`x11/overlay`), exposed at the single open path `~/.agents/skills/carddeck`.
+User customizations live in persistent override locations (`~/.bashrc` sourced
+via `/etc/profile.d/90-user-bashrc.sh`, `~/.Xresources` merged by
+`S42carddeck`, and `~/.config/sway/local.conf` included by `sway/config`).
+
+**Reason:** Any coding agent a user runs on the device can discover CardDeck's
+conventions, inspect the active Wayland or X11 stack via `carddeck info --json`,
+and safely customize prompts, terminals, or cards without vendor-specific agent
+adapters or editing read-only system defaults under `/usr/share/carddeck/`.
+
 ## Loongson-2F QEMU offline development runner
 
 **Decision:** `configs/carddeck_qemu_loongson2f_defconfig` builds a patched
