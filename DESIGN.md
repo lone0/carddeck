@@ -195,11 +195,20 @@ place) with persistent card lifecycle management:
   restores all persisted cards in their saved order and returns focus to
   `CardDeck-Launcher`.
 - **Direct container (`card-run`):** Each managed terminal runs
-  `/usr/bin/card-run <id>`, which restores and tracks live `cwd` from
-  `/proc/<child_pid>/cwd`. If the TUI app crashes or fails to launch (non-zero
-  exit or crash signal), `card-run` keeps the card open with all error messages
-  visible (`Enter` to restart, `Alt+Q` to close), preserving it across reboots
-  so it is resurrected next boot. Clean exits (`exit 0`) close the terminal.
+  `/usr/bin/card-run <id>`, which exports `CARDDECK_CARD_ID` /
+  `CARDDECK_CARD_DIR`, restores and tracks live `cwd` from
+  `/proc/<child_pid>/cwd`, and provides encrypted per-card environment storage
+  (`card-run --save-env` / `--load-env`, ChaCha20 + HMAC-SHA256 keyed by a
+  per-machine `0600` `/var/lib/carddeck/.key`, written to `cards/<id>/env.enc`
+  with `0600`). A shared bash profile hook (`etc/profile.d/20-card-env.sh` +
+  `/usr/share/carddeck/card-env.bash`) transparently saves and restores all
+  user-exported variables across reboots (skipping only volatile session
+  variables such as `DISPLAY`, `DBUS_SESSION_BUS_ADDRESS`, and `PWD`), while
+  `etc/profile.d/10-prompt.sh` provides a vivid `user@host cwd` prompt. If the
+  TUI app crashes or fails to launch (non-zero exit or crash signal),
+  `card-run` keeps the card open with all error messages visible (`Enter` to
+  restart, `Alt+Q` to close), preserving it across reboots so it is resurrected
+  next boot. Clean exits (`exit 0`) close the terminal.
 - **Shutdown-safe close detection:** `Alt+Q` uses standard WM close
   (`kill`/`delete`), leaving unmanaged windows untouched. When a managed child
   terminal exits, `card-launcher` wakes via `SIGCHLD`, waits a 50 ms debounce,
