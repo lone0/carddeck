@@ -2,8 +2,8 @@
 
 ## Shells & Startup Order
 
-Check `carddeck info` for the default shell (`/bin/bash` on X11 targets;
-`/bin/sh` BusyBox ash on minimal Wayland images). Interactive login shells
+Check `carddeck info` for the default shell (`/bin/bash` across all CardDeck
+targets; `/bin/sh` BusyBox ash fallback). Interactive login shells
 source `/etc/profile`, which runs `/etc/profile.d/*.sh` in order:
 
 1. `00-locale.sh` — `en_US.UTF-8`

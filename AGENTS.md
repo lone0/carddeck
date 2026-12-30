@@ -33,10 +33,11 @@ for text cards.
 
 Both display stacks provide `F8`/`F9` and `Alt+Tab`/`Alt+Shift+Tab` card
 switching, a 2-second card-switch OSD, Fcitx 5 + Rime (`Ctrl+Space`), and start
-`CardDeck-Launcher` (`/usr/bin/card-launcher`), which owns and restores all
-persistent cards (seeding `CardDeck-TUI` running `tmux` session `carddeck` on
-first boot). Preserve the agent browser capability on each target
-(`Cog`/`WPE WebKit` on Wayland; `edbrowse`/`quickjs-ng` on zero-Mesa X11).
+`CardDeck-Launcher` (`/usr/bin/card-launcher`), which owns, lists (clickable +
+`1–9` jump), and restores all persistent cards (seeding a persistent
+`CardDeck-Shell` bash card on first boot). Preserve the agent browser
+capability on each target (`Cog`/`WPE WebKit` on Wayland; `edbrowse`/`quickjs-ng`
+on zero-Mesa X11).
 
 ## Extending CardDeck
 

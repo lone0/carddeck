@@ -93,9 +93,10 @@ cmd_cards() {
                 printf 'No persisted deck yet (%s/deck)\n' "$STATE_DIR"
                 return 0
             fi
+            rt=${XDG_RUNTIME_DIR:-/tmp}
             while IFS= read -r id; do
                 case "$id" in ''|*[!0-9]*) continue ;; esac
-                title=$(cat "$STATE_DIR/cards/$id/title" 2>/dev/null || printf 'Card')
+                title=$(cat "$rt/carddeck-fg-$id" 2>/dev/null || cat "$STATE_DIR/cards/$id/title" 2>/dev/null || printf 'Card')
                 cwd=$(cat "$STATE_DIR/cards/$id/cwd" 2>/dev/null || printf '')
                 printf '%s\t%s\t%s\n' "$id" "$title" "$cwd"
             done < "$STATE_DIR/deck"
