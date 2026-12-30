@@ -1,0 +1,27 @@
+From: Zhen XIN <lone.zen6@gmail.com>
+Subject: [PATCH] MIPS: Malta: enable r4k_wait for QEMU Loongson-2F idle sleep
+
+Real Loongson-2F hardware has no MIPS wait instruction and relies on
+Bonito64's LOONGSON_CHIPCFG clock-stop via loongson2_cpufreq. On QEMU
+Malta (-M malta -cpu Loongson-2F) there is no Bonito64, leaving cpu_wait
+NULL and causing an idle guest to spin at 100% host CPU.
+
+QEMU's Loongson-2F model implements OPC_WAIT for ISA_MIPS3, so enabling
+r4k_wait strictly under CONFIG_MIPS_MALTA lets QEMU guests sleep cleanly
+at idle without affecting real Lemote YeeLoong/Fuloong kernels.
+
+Upstream: Not submitted
+
+--- a/arch/mips/kernel/idle.c
++++ b/arch/mips/kernel/idle.c
+@@ -160,6 +160,10 @@ void __init check_wait(void)
+ 	case CPU_LOONGSON32:
+ 		cpu_wait = r4k_wait;
+ 		break;
++	case CPU_LOONGSON2EF:
++		if (IS_ENABLED(CONFIG_MIPS_MALTA))
++			cpu_wait = r4k_wait;
++		break;
+ 	case CPU_LOONGSON64:
+ 		if ((c->processor_id & (PRID_IMP_MASK | PRID_REV_MASK)) >=
+ 				(PRID_IMP_LOONGSON_64C | PRID_REV_LOONGSON3A_R2_0) ||
