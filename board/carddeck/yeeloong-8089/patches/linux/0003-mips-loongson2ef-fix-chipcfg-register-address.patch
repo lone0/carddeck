@@ -1,0 +1,29 @@
+From: Zhen XIN <lone.zen6@gmail.com>
+Subject: [PATCH] MIPS: Loongson2ef: fix LOONGSON_CHIPCFG register address (0x1fe00180)
+
+Loongson-2F's CHIPCFG0 register (frequency divider bits [2:0] and
+hardware wait mode) lives in the internal register block at physical
+0x1fe00180 (LOONGSON_REG_BASE + 0x180), not 0x1fc00180 (which falls in
+the read-only PMON boot flash ROM window and reads back 0x00000000).
+
+Verified on physical Lemote YeeLoong 8089 (Loongson-2F V0.3):
+  0x1fc00180 -> 0x00000000
+  0x1fe00180 -> 0x00000517 (bits [2:0] = 7 = 8/8 full clock)
+
+Fixing the address makes loongson2_cpufreq DVFS, loongson2_cpu_wait()
+hardware wait mode, and loongson2_cpufreq_get() operate on the real
+CHIPCFG0 register and prevents 16x loops_per_jiffy/BogoMIPS corruption.
+
+Upstream: Not submitted
+
+--- a/arch/mips/include/asm/mach-loongson2ef/loongson.h
++++ b/arch/mips/include/asm/mach-loongson2ef/loongson.h
+@@ -227,7 +227,7 @@
+ #define LOONGSON_PXARB_STATUS		LOONGSON_REG(LOONGSON_REGBASE + 0x6c)
+ 
+ /* Chip Config registor of each physical cpu package, PRid >= Loongson-2F */
+-#define LOONGSON_CHIPCFG	(void __iomem *)TO_UNCAC(0x1fc00180)
++#define LOONGSON_CHIPCFG	(void __iomem *)TO_UNCAC(0x1fe00180)
+ 
+ /* pcimap */
+ 
