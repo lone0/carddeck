@@ -89,6 +89,11 @@ case "$cmd" in
     ping)
         [ ! -e "$WM_PIDS/wm-down" ]
         ;;
+    slots)
+        printf 'slots\\n' >> "$WM_PIDS/slots.log"
+        [ -r "$WM_PIDS/slots" ] && cat "$WM_PIDS/slots"
+        exit 0
+        ;;
     *)
         exit 2
         ;;
@@ -214,7 +219,7 @@ esac
     def test_factory_seed_once_and_never_reseed_after_close(self):
         with tempfile.TemporaryDirectory() as directory:
             env, state, _, log, pids = self.make_mock_wm(directory)
-            # Boot 1 (fresh install): seeds CardDeck-TUI and focuses launcher
+            # Boot 1 (fresh install): seeds persistent CardDeck-Shell and focuses launcher
             proc1 = subprocess.Popen(
                 [self.launcher], stdout=subprocess.DEVNULL, env=env
             )
@@ -223,7 +228,7 @@ esac
                     lambda: log.exists()
                     and "focus-launcher" in log.read_text().splitlines()
                 )
-                self.assertIn("spawn 1 CardDeck-TUI", log.read_text().splitlines())
+                self.assertIn("spawn 1 CardDeck-Shell", log.read_text().splitlines())
                 self.assertEqual((state / "deck").read_text().splitlines(), ["1"])
                 # User closes factory card
                 (pids / "close-1").touch()
@@ -322,3 +327,140 @@ esac
                             os.kill(int(p.read_text().strip()), signal.SIGTERM)
                         except ProcessLookupError:
                             pass
+
+    def test_open_cards_list_click_and_number_key_jump(self):
+        with tempfile.TemporaryDirectory() as directory:
+            env, _, _, log, pids = self.make_mock_wm(directory)
+            rt = Path(directory) / "rt"
+            rt.mkdir()
+            env["XDG_RUNTIME_DIR"] = str(rt)
+            (rt / "carddeck-fg-1").write_text("nano /etc/fstab\n")
+            master, slave = pty.openpty()
+            process = subprocess.Popen(
+                [self.launcher], stdin=slave, stdout=slave, stderr=slave, env=env
+            )
+            output = bytearray()
+
+            def wait_for(predicate, timeout=6):
+                deadline = time.monotonic() + timeout
+                while time.monotonic() < deadline:
+                    ready, _, _ = select.select([master], [], [], 0.05)
+                    if ready:
+                        output.extend(os.read(master, 4096))
+                    if predicate():
+                        return
+                self.fail(f"timed out; log={log.read_text() if log.exists() else ''!r}")
+
+            def lines():
+                return log.read_text().splitlines() if log.exists() else []
+
+            try:
+                # Simulate WM slot reuse: Card 1 (running nano /etc/fstab) is in WM slot 2, Card 2 (btop) gets WM slot 1
+                (pids / "slots").write_text("1 2\n2 1\n")
+                # Factory card displays its live foreground app ("nano /etc/fstab") in Open Cards
+                wait_for(lambda: b"Open Cards" in output and b"nano /etc/fstab" in output)
+                # Open btop (id 2) and confirm it appears in Open Cards sorted by WM slot ([1] btop, [2] Shell)
+                os.write(master, b"b")
+                wait_for(lambda: b"CardDeck-btop" in output)
+                # Click row 21 -> WM slot 1 -> Card 2 (btop)
+                os.write(master, b"\x1b[<0;8;21M")
+                wait_for(lambda: lines().count("focus 2") == 1)
+                # Click row 22 -> WM slot 2 -> Card 1 (Shell)
+                os.write(master, b"\x1b[<0;8;22M")
+                wait_for(lambda: lines().count("focus 1") == 1)
+                # Press '1' key -> WM slot 1 -> Card 2 (btop)
+                os.write(master, b"1")
+                wait_for(lambda: lines().count("focus 2") == 2)
+                # Press '2' key -> WM slot 2 -> Card 1 (Shell)
+                os.write(master, b"2")
+                wait_for(lambda: lines().count("focus 1") == 2)
+            finally:
+                process.terminate()
+                process.wait(timeout=5)
+                for p in pids.iterdir():
+                    if p.name.isdigit():
+                        try:
+                            os.kill(int(p.read_text().strip()), signal.SIGTERM)
+                        except ProcessLookupError:
+                            pass
+                os.close(master)
+                os.close(slave)
+
+    def test_event_driven_zero_polling_focus_and_notify(self):
+        import socket
+
+        with tempfile.TemporaryDirectory() as directory:
+            env, _, sock_path, _, pids = self.make_mock_wm(directory)
+            rt = Path(directory) / "rt"
+            rt.mkdir()
+            env["XDG_RUNTIME_DIR"] = str(rt)
+            (rt / "carddeck-fg-1").write_text("bash\n")
+            slots_log = pids / "slots.log"
+            master, slave = pty.openpty()
+            process = subprocess.Popen(
+                [self.launcher], stdin=slave, stdout=slave, stderr=slave, env=env
+            )
+            output = bytearray()
+
+            def drain(duration=0.15):
+                deadline = time.monotonic() + duration
+                while time.monotonic() < deadline:
+                    ready, _, _ = select.select([master], [], [], 0.05)
+                    if ready:
+                        output.extend(os.read(master, 4096))
+
+            def slots_calls():
+                return len(slots_log.read_text().splitlines()) if slots_log.exists() else 0
+
+            try:
+                deadline = time.monotonic() + 5.0
+                while time.monotonic() < deadline and b"Open Cards" not in output:
+                    drain(0.1)
+                self.assertIn(b"\x1b[?1004h", output)
+                self.assertEqual(slots_calls(), 1)
+
+                # Wait >2s while focused: dashboard updates, but WM slots must NOT be polled
+                drain(2.3)
+                self.assertEqual(slots_calls(), 1)
+
+                # Send fire-and-forget NOTIFY IPC (close without reading reply, like card-run)
+                # to ensure SIGPIPE never kills card-launcher and Open Cards redraws immediately
+                (rt / "carddeck-fg-1").write_text("vi notes.txt\n")
+                s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                s.connect(str(sock_path))
+                s.sendall(b"NOTIFY\0")
+                s.close()
+                deadline = time.monotonic() + 2.0
+                while time.monotonic() < deadline and b"vi notes.txt" not in output:
+                    drain(0.05)
+                self.assertIsNone(process.poll())
+                self.assertIn(b"vi notes.txt", output)
+                self.assertEqual(slots_calls(), 1)
+
+                # Send FocusOut (\x1b[O): launcher sleeps with zero redraws and zero WM slots calls
+                os.write(master, b"\x1b[O")
+                drain(0.2)
+                size_before = len(output)
+                drain(2.4)
+                self.assertEqual(len(output), size_before)
+                self.assertEqual(slots_calls(), 1)
+
+                # Send FocusIn (\x1b[I): immediately refreshes WM slots once and redraws
+                (rt / "carddeck-fg-1").write_text("nano /etc/hosts\n")
+                os.write(master, b"\x1b[I")
+                deadline = time.monotonic() + 2.0
+                while time.monotonic() < deadline and b"nano /etc/hosts" not in output:
+                    drain(0.05)
+                self.assertIn(b"nano /etc/hosts", output)
+                self.assertEqual(slots_calls(), 2)
+            finally:
+                process.terminate()
+                process.wait(timeout=5)
+                for p in pids.iterdir():
+                    if p.name.isdigit():
+                        try:
+                            os.kill(int(p.read_text().strip()), signal.SIGTERM)
+                        except ProcessLookupError:
+                            pass
+                os.close(master)
+                os.close(slave)

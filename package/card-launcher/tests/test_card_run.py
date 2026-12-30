@@ -1,9 +1,11 @@
+import fcntl
 import os
 from pathlib import Path
 import pty
 import select
 import subprocess
 import tempfile
+import termios
 import time
 import unittest
 
@@ -132,3 +134,69 @@ class CardRunTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0)
             self.assertEqual(result.stdout.strip(), str(home.resolve()))
             self.assertIn("unavailable", result.stderr)
+
+    def test_live_foreground_app_tracking_and_crash_label(self):
+        with tempfile.TemporaryDirectory() as directory:
+            rt = Path(directory) / "run"
+            rt.mkdir()
+            write_card(directory, 5, ["/bin/bash", "--norc", "--noprofile", "-i"], directory)
+            env = dict(os.environ, CARDDECK_STATE_DIR=directory, XDG_RUNTIME_DIR=str(rt))
+            master, slave = pty.openpty()
+            def attach_ctty():
+                os.setsid()
+                fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+
+            proc = subprocess.Popen(
+                [self.card_run, "5"], stdin=slave, stdout=slave, stderr=slave,
+                env=env, preexec_fn=attach_ctty,
+            )
+            fg_file = rt / "carddeck-fg-5"
+
+            def wait_fg(expected, timeout=5.0):
+                deadline = time.monotonic() + timeout
+                while time.monotonic() < deadline:
+                    if fg_file.exists() and expected in fg_file.read_text().strip():
+                        return fg_file.read_text().strip()
+                    time.sleep(0.05)
+                got = fg_file.read_text().strip() if fg_file.exists() else "<missing>"
+                self.fail(f"timed out waiting for fg containing {expected!r}; got {got!r}")
+
+            try:
+                self.assertEqual(wait_fg("bash"), "bash")
+                # Start a foreground job inside bash -> card-run detects it via tcgetpgrp!
+                os.write(master, b"sleep 30\n")
+                self.assertEqual(wait_fg("sleep"), "sleep 30")
+                # Interrupt foreground job -> returns to bash
+                os.write(master, b"\x03")
+                self.assertEqual(wait_fg("bash"), "bash")
+                # Exit shell cleanly -> fg file removed
+                os.write(master, b"exit 0\n")
+                self.assertEqual(proc.wait(timeout=5), 0)
+                self.assertFalse(fg_file.exists())
+            finally:
+                if proc.poll() is None:
+                    proc.terminate()
+                    proc.wait(timeout=5)
+                os.close(master)
+                os.close(slave)
+
+    def test_direct_app_fg_label_never_shows_card_run(self):
+        with tempfile.TemporaryDirectory() as directory:
+            rt = Path(directory) / "run"
+            rt.mkdir()
+            write_card(directory, 7, ["sleep", "30"], directory)
+            env = dict(os.environ, CARDDECK_STATE_DIR=directory, XDG_RUNTIME_DIR=str(rt))
+            proc = subprocess.Popen([self.card_run, "7"], env=env)
+            fg_file = rt / "carddeck-fg-7"
+            try:
+                deadline = time.monotonic() + 3.0
+                while time.monotonic() < deadline and not fg_file.exists():
+                    time.sleep(0.02)
+                self.assertTrue(fg_file.exists())
+                self.assertEqual(fg_file.read_text().strip(), "sleep 30")
+                proc.terminate()
+                proc.wait(timeout=5)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait(timeout=5)
