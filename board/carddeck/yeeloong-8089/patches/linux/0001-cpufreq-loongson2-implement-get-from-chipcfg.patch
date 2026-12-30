@@ -1,0 +1,39 @@
+From: Zhen XIN <lone.zen6@gmail.com>
+Subject: [PATCH] cpufreq: loongson2: implement ->get() from LOONGSON_CHIPCFG
+
+loongson2_cpufreq_driver sets .get = cpufreq_generic_get, which requires
+policy->clk to be populated. After arch/mips/loongson2ef/lemote-2f/clock.c
+moved away from the legacy MIPS clk API, loongson2_cpufreq_cpu_init() no
+longer sets policy->clk, causing cpufreq_policy_online() to fail with
+"cpufreq: cpufreq_policy_online: ->get() failed" and abort driver
+registration before activating DVFS or loongson2_cpu_wait().
+
+Implement loongson2_cpufreq_get() directly from the active LOONGSON_CHIPCFG
+divider bits (0..7 -> (div + 1) / 8 of cpu_clock_freq), matching
+loongson2_cpu_set_rate().
+
+Upstream: Not submitted
+
+--- a/drivers/cpufreq/loongson2_cpufreq.c
++++ b/drivers/cpufreq/loongson2_cpufreq.c
+@@ -85,12 +85,19 @@ static int loongson2_cpufreq_cpu_init(struct cpufreq_policy *policy)
+ 	return 0;
+ }
+ 
++static unsigned int loongson2_cpufreq_get(unsigned int cpu)
++{
++	unsigned int div = (readl(LOONGSON_CHIPCFG) & 0x7) + 1;
++
++	return ((cpu_clock_freq / 1000) * div) / 8;
++}
++
+ static struct cpufreq_driver loongson2_cpufreq_driver = {
+ 	.name = "loongson2",
+ 	.init = loongson2_cpufreq_cpu_init,
+ 	.verify = cpufreq_generic_frequency_table_verify,
+ 	.target_index = loongson2_cpufreq_target,
+-	.get = cpufreq_generic_get,
++	.get = loongson2_cpufreq_get,
+ };
+ 
+ static const struct platform_device_id platform_device_ids[] = {
