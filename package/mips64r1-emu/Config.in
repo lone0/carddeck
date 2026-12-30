@@ -1,0 +1,12 @@
+config BR2_PACKAGE_MIPS64R1_EMU
+	bool "mips64r1-emu"
+	depends on BR2_LINUX_KERNEL
+	depends on BR2_mips64 || BR2_mips64el
+	help
+	  Loadable Linux kernel module that traps Reserved Instruction
+	  exceptions (DIE_RI) on MIPS-III / Loongson-2F CPUs and emulates
+	  missing MIPS64r1 user-mode instructions (mul, madd/maddu,
+	  msub/msubu, clz/clo, dclz/dclo, pref, prefx) in software.
+
+	  Exposes per-instruction counters at /proc/mips64r1_emu and a
+	  runtime enable toggle at /sys/module/mips64r1_emu/parameters/enabled.

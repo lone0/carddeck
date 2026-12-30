@@ -1,0 +1,26 @@
+#!/bin/sh
+# Load MIPS64r1 Reserved Instruction trap-and-emulate module for Loongson-2F.
+
+case "$1" in
+  start)
+    printf "Loading MIPS64r1 instruction emulator: "
+    if modprobe mips64r1_emu 2>/dev/null; then
+      echo "OK"
+    else
+      echo "FAIL"
+    fi
+    ;;
+  stop)
+    printf "Unloading MIPS64r1 instruction emulator: "
+    rmmod mips64r1_emu 2>/dev/null || true
+    echo "OK"
+    ;;
+  restart|reload)
+    "$0" stop
+    "$0" start
+    ;;
+  *)
+    echo "Usage: $0 {start|stop|restart}"
+    exit 1
+    ;;
+esac
