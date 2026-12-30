@@ -14,11 +14,14 @@ build commands and supported targets, see [README.md](README.md).
 
 **Decision:** CardDeck presents fullscreen, text-based cards rather than a
 desktop. Both display stacks start `CardDeck-Launcher` (`/usr/bin/card-launcher`),
-which is the direct parent process of every managed card terminal. On a fresh
-install (when `/var/lib/carddeck/deck` does not yet exist), `card-launcher`
-seeds `CardDeck-TUI` (`tmux` session `carddeck`) as the factory card; once
-`/var/lib/carddeck/deck` exists, users decide whether it stays open or is closed
-across reboots until the disk is formatted or reinstalled.
+which is the direct parent process of every managed card terminal and displays
+a live clickable `Open Cards` list (mouse click or `1–9` to jump directly to
+any card). On a fresh install (when `/var/lib/carddeck/deck` does not yet
+exist), `card-launcher` seeds a persistent shell card (`CardDeck-Shell`,
+`/bin/bash -l`) as the factory card so `cwd` and encrypted per-card environment
+variables persist across reboots (`tmux` remains installed for ad-hoc use).
+Once `/var/lib/carddeck/deck` exists, users decide whether it stays open or is
+closed across reboots until the disk is formatted or reinstalled.
 
 **Reason:** The card and its text interaction are the product. Window
 management, terminals, and graphics infrastructure support that experience;
@@ -204,8 +207,18 @@ place) with persistent card lifecycle management:
   `/usr/share/carddeck/card-env.bash`) transparently saves and restores all
   user-exported variables across reboots (skipping only volatile session
   variables such as `DISPLAY`, `DBUS_SESSION_BUS_ADDRESS`, and `PWD`), while
-  `etc/profile.d/10-prompt.sh` provides a vivid `user@host cwd` prompt. If the
-  TUI app crashes or fails to launch (non-zero exit or crash signal),
+  `etc/profile.d/10-prompt.sh` provides a vivid `user@host cwd` prompt.
+  `card-run` also tracks the live foreground process via `tcgetpgrp(STDIN_FILENO)`
+  (displayed in `card-launcher`'s live `Open Cards` list via tmpfs) and inspects
+  `tcgetattr()`'s `ICANON` bit plus dwell time (`CARDDECK_RESUME_DWELL_SEC`,
+  default `15 s`, excluding power commands like `reboot`/`poweroff`): an
+  interactive TUI (`ICANON == 0`) that dwelled in the foreground is saved with
+  its exact NUL-delimited `/proc/<fg>/cmdline` and encrypted inline environment
+  (`resume-argv`, `resume-mode=auto`, `resume-env.enc`) and auto-resumed inside
+  the restored shell after reboot; shorter TUIs or cooked-mode CLI commands
+  (`ICANON == 1`) are recorded as `hint`, printing a top-of-screen notice and
+  loading the command into bash history (`Up + Enter`) instead of auto-running.
+  If the TUI app crashes or fails to launch (non-zero exit or crash signal),
   `card-run` keeps the card open with all error messages visible (`Enter` to
   restart, `Alt+Q` to close), preserving it across reboots so it is resurrected
   next boot. Clean exits (`exit 0`) close the terminal.

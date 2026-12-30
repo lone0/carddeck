@@ -26,7 +26,7 @@ if [ "$1" = "-t" ] && [ "$2" = "get_version" ]; then
     [ ! -e "$STATE/down" ]
 elif [ "$1" = "-t" ] && [ "$2" = "get_tree" ]; then
     [ ! -e "$STATE/down" ] || exit 1
-    printf '%s\\n' '{"nodes":[{"nodes":[{"id":10,"app_id":"carddeck-launcher"},{"id":42,"app_id":"carddeck-card-7"}]}]}'
+    printf '%s\\n' '{"nodes":[{"type":"workspace","nodes":[{"type":"con","id":10,"app_id":"carddeck-launcher"},{"type":"con","id":42,"app_id":"carddeck-card-7"}]}]}'
 else
     printf '%s\\n' "$*" >> "$STATE/focus"
     printf '%s\\n' '[{"success":true}]'
@@ -52,6 +52,10 @@ printf '%s\\n' "$*" >> "$STATE/spawn"
             "--app-id=carddeck-card-7 --title=CardDeck-btop card-run 7",
         )
         subprocess.run([WAYLAND_WM, "wait", "7"], env=self.env, check=True, timeout=5)
+        slots = subprocess.run(
+            [WAYLAND_WM, "slots"], env=self.env, capture_output=True, text=True, check=True, timeout=5
+        )
+        self.assertEqual(slots.stdout.strip(), "7 2")
         subprocess.run([WAYLAND_WM, "focus", "7"], env=self.env, check=True, timeout=5)
         subprocess.run([WAYLAND_WM, "focus-launcher"], env=self.env, check=True, timeout=5)
         self.assertEqual(
@@ -111,6 +115,10 @@ printf '%s\\n' "$*" >> "$STATE/spawn"
             "-name carddeck-card-7 -T CardDeck-btop -e card-run 7",
         )
         subprocess.run([X11_WM, "wait", "7"], env=self.env, check=True, timeout=5)
+        slots = subprocess.run(
+            [X11_WM, "slots"], env=self.env, capture_output=True, text=True, check=True, timeout=5
+        )
+        self.assertEqual(slots.stdout.strip(), "7 2")
         subprocess.run([X11_WM, "focus", "7"], env=self.env, check=True, timeout=5)
         subprocess.run([X11_WM, "focus-launcher"], env=self.env, check=True, timeout=5)
         self.assertEqual(

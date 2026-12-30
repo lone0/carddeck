@@ -29,6 +29,9 @@
 #define BTOP_BUTTON_ROW 18
 #define BTOP_BUTTON_FIRST_COLUMN 3
 #define BTOP_BUTTON_LAST_COLUMN 15
+#define CARD_LIST_HEADER_ROW 20
+#define CARD_LIST_FIRST_ROW 21
+#define CARD_LIST_MAX_VISIBLE 9
 #define MAX_MANAGED_CARDS 128
 
 struct cpu_times {
@@ -48,6 +51,7 @@ struct card_entry {
 	char title[128];
 	char singleton[64];
 	pid_t pid;
+	int wm_slot;
 	bool pending_reap;
 	struct timespec reaped_at;
 };
@@ -380,7 +384,10 @@ static void remove_card_dir(unsigned long id)
 {
 	char dir[PATH_MAX];
 	char file[PATH_MAX];
-	static const char *const names[] = {"title", "argv", "cwd", "singleton", "env.enc"};
+	static const char *const names[] = {
+		"title", "argv", "cwd", "singleton", "env.enc",
+		"resume-argv", "resume-mode", "resume-env.enc"
+	};
 
 	if (snprintf(dir, sizeof(dir), "%s/cards/%lu",
 			get_state_dir(), id) >= (int)sizeof(dir))
@@ -556,6 +563,12 @@ static pid_t spawn_card_terminal(unsigned long id, const char *title)
 struct deck_manager {
 	struct card_entry cards[MAX_MANAGED_CARDS];
 	size_t count;
+	unsigned long display_ids[CARD_LIST_MAX_VISIBLE];
+	int display_slots[CARD_LIST_MAX_VISIBLE];
+	size_t display_count;
+	bool focused;
+	bool slots_dirty;
+	bool cards_dirty;
 };
 
 static bool deck_open_card(struct deck_manager *deck, const char *singleton,
@@ -604,7 +617,8 @@ static bool deck_open_card(struct deck_manager *deck, const char *singleton,
 static void seed_factory_deck_if_fresh(void)
 {
 	char deck_path[PATH_MAX];
-	char *const tui_argv[] = {"tmux", "-u", "new-session", "-A", "-s", "carddeck"};
+	const char *shell = access("/bin/bash", X_OK) == 0 ? "/bin/bash" : "/bin/sh";
+	char *const shell_argv[] = {(char *)shell, "-l"};
 
 	if (getenv("CARDDECK_NO_FACTORY_SEED"))
 		return;
@@ -615,8 +629,8 @@ static void seed_factory_deck_if_fresh(void)
 		return;
 
 	unsigned long id = allocate_card_id();
-	if (!write_card_spec(id, "CardDeck-TUI", "tui", NULL,
-			tui_argv, sizeof(tui_argv) / sizeof(tui_argv[0])))
+	if (!write_card_spec(id, "CardDeck-Shell", NULL, NULL,
+			shell_argv, sizeof(shell_argv) / sizeof(shell_argv[0])))
 		return;
 
 	struct card_entry seed = {0};
@@ -821,7 +835,11 @@ static void handle_ipc_clients(int ipc_fd, struct deck_manager *deck)
 		buf[total] = '\0';
 
 		bool ok = false;
-		if (total > 5 && memcmp(buf, "OPEN\0", 5) == 0) {
+		if (total >= 6 && memcmp(buf, "NOTIFY", 6) == 0 &&
+				(total == 6 || buf[6] == '\0' || buf[6] == '\n')) {
+			ok = true;
+			deck->cards_dirty = true;
+		} else if (total > 5 && memcmp(buf, "OPEN\0", 5) == 0) {
 			char *fields[128];
 			size_t nf = 0;
 			size_t pos = 5;
@@ -833,10 +851,14 @@ static void handle_ipc_clients(int ipc_fd, struct deck_manager *deck)
 			if (nf >= 4) {
 				ok = deck_open_card(deck, fields[0], fields[1], fields[2],
 					&fields[3], nf - 3);
+				if (ok) {
+					deck->slots_dirty = true;
+					deck->cards_dirty = true;
+				}
 			}
 		}
 		const char *reply = ok ? "OK\n" : "ERR\n";
-		ssize_t ignored = write(client, reply, strlen(reply));
+		ssize_t ignored = send(client, reply, strlen(reply), MSG_NOSIGNAL);
 		(void)ignored;
 		close(client);
 	}
@@ -934,21 +956,45 @@ struct input_parser {
 	char mouse[48];
 };
 
-static bool input_activates_btop(struct input_parser *parser, unsigned char c)
+enum input_action {
+	INPUT_NONE = 0,
+	INPUT_OPEN_BTOP,
+	INPUT_CLICK_ROW,
+	INPUT_PRESS_SLOT,
+	INPUT_FOCUS_IN,
+	INPUT_FOCUS_OUT,
+};
+
+static enum input_action parse_input_action(struct input_parser *parser,
+		unsigned char c, int *arg_out)
 {
 	switch (parser->state) {
 	case 0:
 		if (c == '\033')
 			parser->state = 1;
 		else if (c == 'b' || c == 'B')
-			return true;
+			return INPUT_OPEN_BTOP;
+		else if (c >= '1' && c <= '9') {
+			*arg_out = (int)(c - '0');
+			return INPUT_PRESS_SLOT;
+		}
 		break;
 	case 1:
 		parser->state = c == '[' ? 2 : 0;
 		break;
 	case 2:
-		parser->state = c == '<' ? 3 : 0;
-		parser->length = 0;
+		if (c == '<') {
+			parser->state = 3;
+			parser->length = 0;
+		} else if (c == 'I') {
+			parser->state = 0;
+			return INPUT_FOCUS_IN;
+		} else if (c == 'O') {
+			parser->state = 0;
+			return INPUT_FOCUS_OUT;
+		} else {
+			parser->state = 0;
+		}
 		break;
 	case 3:
 		if (parser->length + 1 >= sizeof(parser->mouse)) {
@@ -963,26 +1009,239 @@ static bool input_activates_btop(struct input_parser *parser, unsigned char c)
 
 			parser->mouse[parser->length] = '\0';
 			parser->state = 0;
-			return sscanf(parser->mouse, "%u;%u;%u%c%n",
-					&button, &column, &row, &kind, &consumed) == 4 &&
-				(size_t)consumed == parser->length &&
-				button == 0 && kind == 'M' &&
-				row == BTOP_BUTTON_ROW &&
-				column >= BTOP_BUTTON_FIRST_COLUMN &&
-				column <= BTOP_BUTTON_LAST_COLUMN;
+			if (sscanf(parser->mouse, "%u;%u;%u%c%n",
+					&button, &column, &row, &kind, &consumed) != 4 ||
+					(size_t)consumed != parser->length ||
+					button != 0 || kind != 'M')
+				return INPUT_NONE;
+			if (row == BTOP_BUTTON_ROW &&
+					column >= BTOP_BUTTON_FIRST_COLUMN &&
+					column <= BTOP_BUTTON_LAST_COLUMN)
+				return INPUT_OPEN_BTOP;
+			if (row >= CARD_LIST_FIRST_ROW &&
+					row < CARD_LIST_FIRST_ROW + CARD_LIST_MAX_VISIBLE &&
+					column >= 3) {
+				*arg_out = (int)(row - CARD_LIST_FIRST_ROW);
+				return INPUT_CLICK_ROW;
+			}
+			return INPUT_NONE;
 		}
 		if ((c < '0' || c > '9') && c != ';')
 			parser->state = 0;
 		break;
 	}
-	return false;
+	return INPUT_NONE;
+}
+
+static void refresh_wm_slots(struct deck_manager *deck)
+{
+	int pipefd[2];
+	pid_t pid;
+
+	for (size_t i = 0; i < deck->count; i++)
+		deck->cards[i].wm_slot = -1;
+	if (deck->count == 0 || pipe(pipefd) != 0)
+		return;
+
+	pid = fork();
+	if (pid < 0) {
+		close(pipefd[0]);
+		close(pipefd[1]);
+		return;
+	}
+	if (pid == 0) {
+		int devnull = open("/dev/null", O_RDWR);
+		close(pipefd[0]);
+		dup2(pipefd[1], STDOUT_FILENO);
+		close(pipefd[1]);
+		if (devnull >= 0) {
+			dup2(devnull, STDIN_FILENO);
+			dup2(devnull, STDERR_FILENO);
+			if (devnull > 2)
+				close(devnull);
+		}
+		execlp("carddeck-wm", "carddeck-wm", "slots", (char *)NULL);
+		_exit(127);
+	}
+	close(pipefd[1]);
+
+	char buf[4096];
+	size_t used = 0;
+	while (used + 1 < sizeof(buf)) {
+		ssize_t n = read(pipefd[0], buf + used, sizeof(buf) - 1 - used);
+		if (n <= 0) {
+			if (n < 0 && errno == EINTR)
+				continue;
+			break;
+		}
+		used += (size_t)n;
+	}
+	close(pipefd[0]);
+	buf[used] = '\0';
+
+	int status = 0;
+	while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
+		;
+	if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
+		return;
+
+	char *line = buf;
+	while (line && *line) {
+		char *nl = strchr(line, '\n');
+		if (nl)
+			*nl = '\0';
+		unsigned long id = 0;
+		int slot = -1;
+		if (sscanf(line, "%lu %d", &id, &slot) == 2 && id > 0 && slot >= 0) {
+			for (size_t i = 0; i < deck->count; i++) {
+				if (deck->cards[i].id == id) {
+					deck->cards[i].wm_slot = slot;
+					break;
+				}
+			}
+		}
+		line = nl ? nl + 1 : NULL;
+	}
+}
+
+static void format_short_cwd(const char *cwd, char *out, size_t size)
+{
+	const char *home = getenv("HOME");
+
+	if (!cwd || !*cwd) {
+		out[0] = '\0';
+		return;
+	}
+	if (home && *home) {
+		size_t hlen = strlen(home);
+		if (strcmp(cwd, home) == 0) {
+			snprintf(out, size, "~");
+			return;
+		}
+		if (hlen > 1 && strncmp(cwd, home, hlen) == 0 && cwd[hlen] == '/') {
+			snprintf(out, size, "~%s", cwd + hlen);
+			return;
+		}
+	}
+	snprintf(out, size, "%s", cwd);
+}
+
+static void render_open_cards(struct deck_manager *deck)
+{
+	size_t order[MAX_MANAGED_CARDS];
+	int slots[MAX_MANAGED_CARDS];
+
+	if (deck->slots_dirty) {
+		refresh_wm_slots(deck);
+		deck->slots_dirty = false;
+	}
+	deck->cards_dirty = false;
+	deck->display_count = 0;
+
+	printf("\033[%d;1H\033[1;33mOpen Cards\033[0m  \033[90mclick or press 1-9\033[0m\033[K\n",
+		CARD_LIST_HEADER_ROW);
+	if (deck->count == 0) {
+		printf("  \033[90m(none — Alt+Enter for shell, b for btop)\033[0m\033[K\033[J");
+		fflush(stdout);
+		return;
+	}
+
+	for (size_t i = 0; i < deck->count; i++) {
+		order[i] = i;
+		slots[i] = deck->cards[i].wm_slot >= 0 ?
+			deck->cards[i].wm_slot : (int)(i + 1);
+	}
+	/* Insertion sort by live WM/OSD slot number */
+	for (size_t i = 1; i < deck->count; i++) {
+		size_t key_idx = order[i];
+		int key_slot = slots[i];
+		size_t j = i;
+		while (j > 0 && slots[j - 1] > key_slot) {
+			order[j] = order[j - 1];
+			slots[j] = slots[j - 1];
+			j--;
+		}
+		order[j] = key_idx;
+		slots[j] = key_slot;
+	}
+
+	size_t visible = deck->count < CARD_LIST_MAX_VISIBLE ?
+		deck->count : CARD_LIST_MAX_VISIBLE;
+	for (size_t i = 0; i < visible; i++) {
+		const struct card_entry *card = &deck->cards[order[i]];
+		const char *rt = getenv("XDG_RUNTIME_DIR");
+		char cwd_path[PATH_MAX];
+		char fg_path[PATH_MAX];
+		char raw_cwd[PATH_MAX] = "";
+		char short_cwd[128] = "";
+		char fg_label[64] = "";
+
+		deck->display_ids[i] = card->id;
+		deck->display_slots[i] = slots[i];
+		deck->display_count = i + 1;
+
+		if (snprintf(cwd_path, sizeof(cwd_path), "%s/cards/%lu/cwd",
+				get_state_dir(), card->id) < (int)sizeof(cwd_path))
+			read_line_file(cwd_path, raw_cwd, sizeof(raw_cwd));
+		format_short_cwd(raw_cwd, short_cwd, sizeof(short_cwd));
+
+		if (!rt || !*rt)
+			rt = "/tmp";
+		if (snprintf(fg_path, sizeof(fg_path), "%s/carddeck-fg-%lu",
+				rt, card->id) < (int)sizeof(fg_path))
+			read_line_file(fg_path, fg_label, sizeof(fg_label));
+
+		const char *display_name = fg_label[0] ? fg_label : card->title;
+		printf("  \033[1;36m[%d]\033[0m %-26.26s \033[90m%s\033[0m\033[K\n",
+			slots[i], display_name, short_cwd);
+	}
+	if (deck->count > visible) {
+		printf("  \033[90m... (+%zu more)\033[0m\033[K\n", deck->count - visible);
+	}
+	printf("\033[J");
+	fflush(stdout);
+}
+
+static void focus_card_by_id(struct deck_manager *deck, unsigned long id)
+{
+	for (size_t i = 0; i < deck->count; i++) {
+		if (deck->cards[i].id == id &&
+				deck->cards[i].pid > 0 && !deck->cards[i].pending_reap) {
+			char id_str[32];
+			snprintf(id_str, sizeof(id_str), "%lu", id);
+			run_wm_sync("focus", id_str);
+			return;
+		}
+	}
+}
+
+static void focus_card_by_row(struct deck_manager *deck, int row_idx)
+{
+	if (row_idx < 0 || (size_t)row_idx >= deck->display_count)
+		return;
+	focus_card_by_id(deck, deck->display_ids[row_idx]);
+}
+
+static void focus_card_by_slot(struct deck_manager *deck, int slot)
+{
+	for (size_t i = 0; i < deck->display_count; i++) {
+		if (deck->display_slots[i] == slot) {
+			focus_card_by_id(deck, deck->display_ids[i]);
+			return;
+		}
+	}
 }
 
 static void open_btop(struct deck_manager *deck)
 {
 	char *const btop_argv[] = {"btop"};
 
-	deck_open_card(deck, "btop", "CardDeck-btop", NULL, btop_argv, 1);
+	if (deck_open_card(deck, "btop", "CardDeck-btop", NULL, btop_argv, 1)) {
+		deck->slots_dirty = true;
+		deck->cards_dirty = true;
+		if (deck->focused)
+			render_open_cards(deck);
+	}
 }
 
 static void wait_for_events(bool interactive, struct input_parser *parser,
@@ -997,21 +1256,34 @@ static void wait_for_events(bool interactive, struct input_parser *parser,
 		struct pollfd fds[3];
 		nfds_t nfds = 0;
 		int idx_sig = -1, idx_ipc = -1, idx_in = -1;
-		long elapsed, timeout;
+		int timeout;
+		size_t prev_count = deck->count;
 
 		reap_children(deck);
 		process_pending_reaps(deck);
+		if (deck->count != prev_count) {
+			deck->slots_dirty = true;
+			deck->cards_dirty = true;
+		}
+		if (deck->focused && (deck->slots_dirty || deck->cards_dirty))
+			render_open_cards(deck);
 		if (!running)
 			return;
 
-		if (clock_gettime(CLOCK_MONOTONIC, &now) != 0)
-			return;
-		elapsed = elapsed_ms(&start, &now);
-		if (elapsed >= 2000)
-			return;
-		timeout = 2000 - elapsed;
-		if (has_pending_reap(deck) && timeout > 25)
+		if (has_pending_reap(deck)) {
 			timeout = 25;
+		} else if (!deck->focused) {
+			/* Sleep indefinitely when launcher is hidden; zero polling */
+			timeout = -1;
+		} else {
+			long elapsed;
+			if (clock_gettime(CLOCK_MONOTONIC, &now) != 0)
+				return;
+			elapsed = elapsed_ms(&start, &now);
+			if (elapsed >= 2000)
+				return;
+			timeout = (int)(2000 - elapsed);
+		}
 
 		if (sigchld_pipe[0] >= 0) {
 			idx_sig = (int)nfds;
@@ -1035,7 +1307,7 @@ static void wait_for_events(bool interactive, struct input_parser *parser,
 			nfds++;
 		}
 
-		int result = poll(nfds ? fds : NULL, nfds, (int)timeout);
+		int result = poll(nfds ? fds : NULL, nfds, timeout);
 		if (result < 0) {
 			if (errno == EINTR)
 				continue;
@@ -1049,13 +1321,32 @@ static void wait_for_events(bool interactive, struct input_parser *parser,
 			if (fds[idx_in].revents & POLLIN) {
 				unsigned char input[128];
 				ssize_t count = read(STDIN_FILENO, input, sizeof(input));
+				bool gained_focus = false;
 
 				if (count <= 0)
 					return;
 				for (ssize_t i = 0; i < count; i++) {
-					if (input_activates_btop(parser, input[i]))
+					int arg = 0;
+					enum input_action act =
+						parse_input_action(parser, input[i], &arg);
+					if (act == INPUT_OPEN_BTOP)
 						open_btop(deck);
+					else if (act == INPUT_CLICK_ROW)
+						focus_card_by_row(deck, arg);
+					else if (act == INPUT_PRESS_SLOT)
+						focus_card_by_slot(deck, arg);
+					else if (act == INPUT_FOCUS_IN) {
+						deck->focused = true;
+						deck->slots_dirty = true;
+						deck->cards_dirty = true;
+						gained_focus = true;
+					} else if (act == INPUT_FOCUS_OUT) {
+						deck->focused = false;
+						gained_focus = false;
+					}
 				}
+				if (gained_focus)
+					return;
 			}
 			if (fds[idx_in].revents & (POLLERR | POLLHUP | POLLNVAL))
 				return;
@@ -1085,6 +1376,7 @@ int main(int argc, char **argv)
 	sigaction(SIGINT, &action, NULL);
 	sigaction(SIGTERM, &action, NULL);
 	sigaction(SIGHUP, &action, NULL);
+	signal(SIGPIPE, SIG_IGN);
 
 	if (pipe(sigchld_pipe) == 0) {
 		for (int i = 0; i < 2; i++) {
@@ -1109,6 +1401,10 @@ int main(int argc, char **argv)
 		interactive = tcsetattr(STDIN_FILENO, TCSANOW, &input_mode) == 0;
 	}
 
+	deck.focused = true;
+	deck.slots_dirty = true;
+	deck.cards_dirty = true;
+
 	get_hardware(hardware, sizeof(hardware));
 
 	printf("\033[H\033[2J\033[?25l%s"
@@ -1123,50 +1419,56 @@ int main(int argc, char **argv)
 		"  Alt+Enter     open another terminal card\n"
 		"  Alt+Q         close the focused card\n\n"
 		"  \033[1;36m[ Open btop ]\033[0m  click or press b\n",
-		interactive ? "\033[?1000h\033[?1006h" : "", hardware);
+		interactive ? "\033[?1000h\033[?1006h\033[?1004h" : "", hardware);
 
 	while (running) {
-		char uptime[64], load[128], cpu[32] = "--", memory[128] = "--", date[128];
-		struct cpu_times current;
-		struct memory_info memory_info;
-		double percent;
-		FILE *file = fopen("/proc/stat", "r");
+		if (deck.focused) {
+			char uptime[64], load[128], cpu[32] = "--", memory[128] = "--", date[128];
+			struct cpu_times current;
+			struct memory_info memory_info;
+			double percent;
+			FILE *file = fopen("/proc/stat", "r");
 
-		if (file) {
-			bool valid = read_cpu_times(file, &current);
-			fclose(file);
-			if (valid) {
-				if (have_previous && cpu_usage(&previous, &current, &percent))
-					snprintf(cpu, sizeof(cpu), "%.1f%%", percent);
-				previous = current;
-				have_previous = true;
+			if (file) {
+				bool valid = read_cpu_times(file, &current);
+				fclose(file);
+				if (valid) {
+					if (have_previous && cpu_usage(&previous, &current, &percent))
+						snprintf(cpu, sizeof(cpu), "%.1f%%", percent);
+					previous = current;
+					have_previous = true;
+				}
 			}
+			file = fopen("/proc/meminfo", "r");
+			if (file) {
+				if (memory_usage(file, &memory_info))
+					snprintf(memory, sizeof(memory),
+							"%.1f%% used | %.1f / %.1f MiB free"
+							" (%.1f MiB available)",
+							memory_info.used_percent,
+							(double)memory_info.free / 1024.0,
+							(double)memory_info.total / 1024.0,
+							(double)memory_info.available / 1024.0);
+				fclose(file);
+			}
+			get_uptime(uptime, sizeof(uptime));
+			get_load(load, sizeof(load));
+			get_time(date, sizeof(date));
+			printf("\033[5;14H%s\033[K\033[6;14H%s\033[K"
+				"\033[7;14H%s\033[K\033[8;14H%s\033[K\033[9;14H%s\033[K",
+				uptime, load, cpu, memory, date);
+			if (fflush(stdout) != 0)
+				break;
 		}
-		file = fopen("/proc/meminfo", "r");
-		if (file) {
-			if (memory_usage(file, &memory_info))
-				snprintf(memory, sizeof(memory),
-						"%.1f%% used | %.1f / %.1f MiB free"
-						" (%.1f MiB available)",
-						memory_info.used_percent,
-						(double)memory_info.free / 1024.0,
-						(double)memory_info.total / 1024.0,
-						(double)memory_info.available / 1024.0);
-			fclose(file);
-		}
-		get_uptime(uptime, sizeof(uptime));
-		get_load(load, sizeof(load));
-		get_time(date, sizeof(date));
-		printf("\033[5;14H%s\033[K\033[6;14H%s\033[K"
-			"\033[7;14H%s\033[K\033[8;14H%s\033[K\033[9;14H%s\033[K",
-			uptime, load, cpu, memory, date);
-		if (fflush(stdout) != 0)
-			break;
 
 		if (!restored_once) {
 			restored_once = true;
 			restore_persisted_deck(&deck);
+			deck.slots_dirty = true;
+			deck.cards_dirty = true;
 		}
+		if (deck.focused && (deck.slots_dirty || deck.cards_dirty))
+			render_open_cards(&deck);
 
 		wait_for_events(interactive, &parser, ipc_fd, &deck);
 	}
@@ -1180,7 +1482,7 @@ int main(int argc, char **argv)
 	if (sigchld_pipe[1] >= 0)
 		close(sigchld_pipe[1]);
 	if (interactive) {
-		printf("\033[?1000l\033[?1006l");
+		printf("\033[?1004l\033[?1000l\033[?1006l");
 		tcsetattr(STDIN_FILENO, TCSANOW, &original);
 	}
 	printf("\033[?25h");

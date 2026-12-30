@@ -51,6 +51,17 @@ case "$cmd" in
         done
         exit 1
         ;;
+    slots)
+        tree=$(swaymsg -t get_tree -r) || exit 1
+        printf '%s\n' "$tree" | jq -r '
+            recurse(.nodes[]?, .floating_nodes[]?)
+            | select(.type == "workspace")
+            | [recurse(.nodes[]?, .floating_nodes[]?)
+               | select(.type == "con" and (.app_id != null or .window_properties != null))]
+            | to_entries[]
+            | select((.value.app_id // "") | startswith("carddeck-card-"))
+            | ((.value.app_id | ltrimstr("carddeck-card-")) + " " + ((.key + 1) | tostring))'
+        ;;
     ping)
         swaymsg -t get_version >/dev/null 2>&1
         ;;

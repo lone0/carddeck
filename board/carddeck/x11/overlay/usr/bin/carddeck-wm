@@ -59,6 +59,21 @@ case "$cmd" in
         done
         exit 1
         ;;
+    slots)
+        windows=$(LC_ALL=C ratpoison -c "windows %n %a") || exit 1
+        printf '%s\n' "$windows" | while IFS= read -r line; do
+            num=${line%% *}
+            resname=${line#* }
+            case "$num" in
+                ''|*[!0-9]*) continue ;;
+            esac
+            case "$resname" in
+                carddeck-card-*)
+                    printf '%s %s\n' "${resname#carddeck-card-}" "$num"
+                    ;;
+            esac
+        done
+        ;;
     ping)
         LC_ALL=C ratpoison -c version >/dev/null 2>&1
         ;;

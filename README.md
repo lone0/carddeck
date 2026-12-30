@@ -15,13 +15,16 @@ text-based.
 ### Persistent cards
 
 A **card** is a TUI app inside a fullscreen terminal launched and managed by
-`card-launcher` (e.g., the factory `CardDeck-TUI` `tmux` card, `[ Open btop ]` /
-`b`, and `Alt+Enter` shell cards). Open cards, their order, and their working
-directories are persisted under `/var/lib/carddeck/` and automatically restored
-in the background after reboot (keeping `CardDeck-Launcher` focused). If a TUI
-app crashes or fails to start, its card stays open with error output until you
-press `Enter` to restart or `Alt+Q` to close it. Windows opened directly by
-third-party CLI commands or AI agents are unmanaged windows, not cards.
+`card-launcher` (e.g., the factory `CardDeck-Shell` bash card, `[ Open btop ]` /
+`b`, and `Alt+Enter` shell cards). `CardDeck-Launcher` shows a live **Open
+Cards** list — click any card name or press `1–9` to jump directly to it. Open
+cards, their order, their working directories, and their exported environment
+variables (encrypted) are persisted under `/var/lib/carddeck/` and automatically
+restored in the background after reboot (keeping `CardDeck-Launcher` focused).
+If a TUI app crashes or fails to start, its card stays open with error output
+until you press `Enter` to restart or `Alt+Q` to close it. Windows opened
+directly by third-party CLI commands or AI agents are unmanaged windows, not
+cards.
 
 ### Runtime self-service CLI & agent skill
 
