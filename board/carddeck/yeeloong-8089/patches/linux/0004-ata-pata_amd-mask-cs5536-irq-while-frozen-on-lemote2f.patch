@@ -1,0 +1,114 @@
+From: Zhen XIN <lone.zen6@gmail.com>
+Subject: [PATCH] ata: pata_amd: mask CS5536 legacy IRQ while frozen on Lemote 2F
+
+On Lemote YeeLoong 8089 (Loongson-2F + AMD CS5536), asserting ATA_NIEN
+in ata_sff_freeze() or before the primary IDE port is thawed leaves the
+ATA drive's INTRQ line floating high on the CS5536 IDE bus (Slave
+i8259A IRR bit 6 = 0x40) with AltStatus=0x50 and BMDMA status=0x00.
+Because ata_pci_bmdma_init_one() requests IRQ 14 before ata_sff_thaw()
+clears ATA_NIEN, IRQ 14 fires continuously until it hits Linux's
+100,000 spurious IRQ limit ("irq 14: nobody cared! / Disabling IRQ #14")
+when CONFIG_CS5536_MFGPT periodic ticking is enabled.
+
+Under CONFIG_LEMOTE_MACH2F, mark CS5536 legacy IRQ 14/15 with
+IRQ_NOAUTOEN before ata_pci_bmdma_init_one() registers the handler,
+keep them masked across cs5536_freeze(), and unmask them in
+cs5536_thaw() once ata_sff_thaw() clears ATA_NIEN so the drive actively
+drives INTRQ low.
+
+Upstream: Not submitted
+
+--- a/drivers/ata/pata_amd.c
++++ b/drivers/ata/pata_amd.c
+@@ -22,6 +22,8 @@
+ #include <linux/delay.h>
+ #include <scsi/scsi_host.h>
+ #include <linux/libata.h>
++#include <linux/interrupt.h>
++#include <linux/irq.h>
+ 
+ #define DRV_NAME "pata_amd"
+ #define DRV_VERSION "0.4.1"
+@@ -418,6 +420,38 @@
+ 	.set_dmamode	= amd100_set_dmamode,
+ };
+ 
++#ifdef CONFIG_LEMOTE_MACH2F
++static bool cs5536_irq_masked[2];
++
++static void cs5536_freeze(struct ata_port *ap)
++{
++	unsigned int irq = ap->port_no ? 15 : 14;
++
++	if (ap->port_no < 2 && !cs5536_irq_masked[ap->port_no]) {
++		disable_irq_nosync(irq);
++		cs5536_irq_masked[ap->port_no] = true;
++	}
++	ata_sff_freeze(ap);
++}
++
++static void cs5536_thaw(struct ata_port *ap)
++{
++	unsigned int irq = ap->port_no ? 15 : 14;
++
++	ata_sff_thaw(ap);
++	if (ap->port_no < 2 && cs5536_irq_masked[ap->port_no]) {
++		cs5536_irq_masked[ap->port_no] = false;
++		enable_irq(irq);
++	}
++}
++
++static struct ata_port_operations cs5536_port_ops = {
++	.inherits	= &amd100_port_ops,
++	.freeze		= cs5536_freeze,
++	.thaw		= cs5536_thaw,
++};
++#endif
++
+ static struct ata_port_operations amd133_port_ops = {
+ 	.inherits	= &amd_base_port_ops,
+ 	.cable_detect	= amd_cable_detect,
+@@ -526,7 +560,11 @@
+ 			.pio_mask = ATA_PIO4,
+ 			.mwdma_mask = ATA_MWDMA2,
+ 			.udma_mask = ATA_UDMA5,
++#ifdef CONFIG_LEMOTE_MACH2F
++			.port_ops = &cs5536_port_ops
++#else
+ 			.port_ops = &amd100_port_ops
++#endif
+ 		}
+ 	};
+ 	const struct ata_port_info *ppi[] = { NULL, NULL };
+@@ -571,8 +609,30 @@
+ 		hpriv = (void *)(unsigned long)udma;
+ 	}
+ 
++#ifdef CONFIG_LEMOTE_MACH2F
++	if (type == 9) {
++		int p;
++
++		for (p = 0; p < 2; p++) {
++			irq_set_status_flags(p ? 15 : 14, IRQ_NOAUTOEN);
++			cs5536_irq_masked[p] = true;
++		}
++	}
++#endif
++
+ 	/* And fire it up */
+-	return ata_pci_bmdma_init_one(pdev, ppi, &amd_sht, hpriv, 0);
++	rc = ata_pci_bmdma_init_one(pdev, ppi, &amd_sht, hpriv, 0);
++#ifdef CONFIG_LEMOTE_MACH2F
++	if (rc && type == 9) {
++		int p;
++
++		for (p = 0; p < 2; p++) {
++			irq_clear_status_flags(p ? 15 : 14, IRQ_NOAUTOEN);
++			cs5536_irq_masked[p] = false;
++		}
++	}
++#endif
++	return rc;
+ }
+ 
+ #ifdef CONFIG_PM_SLEEP

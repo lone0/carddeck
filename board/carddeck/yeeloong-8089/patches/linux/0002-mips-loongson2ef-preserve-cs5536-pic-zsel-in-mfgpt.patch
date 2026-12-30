@@ -1,0 +1,42 @@
+From: Zhen XIN <lone.zen6@gmail.com>
+Subject: [PATCH] MIPS: Loongson2ef: preserve CS5536 PIC_ZSEL_LOW and MFGPT_IRQ bits in setup_mfgpt0_timer()
+
+setup_mfgpt0_timer() wrote raw constants to DIVIL_MSR_REG(MFGPT_IRQ)
+and DIVIL_MSR_REG(PIC_ZSEL_LOW), clobbering all other CS5536 Z-bus
+interrupt routing bits initialized by PMON (triggering an unhandled
+IRQ 14 storm on pata_amd that disabled IDE IRQ 14 during boot).
+
+Read-modify-write MFGPT_IRQ and only bits 19:16 (Z4 -> CS5536_MFGPT_INTR)
+of PIC_ZSEL_LOW, matching cs5536_ohci.c / cs5536_acc.c / cs5536_isa.c.
+
+Upstream: Not submitted
+
+--- a/arch/mips/loongson2ef/common/cs5536/cs5536_mfgpt.c
++++ b/arch/mips/loongson2ef/common/cs5536/cs5536_mfgpt.c
+@@ -106,7 +106,7 @@ static irqreturn_t timer_interrupt(int irq, void *dev_id)
+  */
+ void __init setup_mfgpt0_timer(void)
+ {
+-	u32 basehi;
++	u32 basehi, hi, lo;
+ 	struct clock_event_device *cd = &mfgpt_clockevent;
+ 	unsigned int cpu = smp_processor_id();
+ 
+@@ -118,10 +118,14 @@ void __init setup_mfgpt0_timer(void)
+ 	cd->min_delta_ticks = 0xf;
+ 
+ 	/* Enable MFGPT0 Comparator 2 Output to the Interrupt Mapper */
+-	_wrmsr(DIVIL_MSR_REG(MFGPT_IRQ), 0, 0x100);
++	_rdmsr(DIVIL_MSR_REG(MFGPT_IRQ), &hi, &lo);
++	_wrmsr(DIVIL_MSR_REG(MFGPT_IRQ), hi, lo | 0x100);
+ 
+-	/* Enable Interrupt Gate 5 */
+-	_wrmsr(DIVIL_MSR_REG(PIC_ZSEL_LOW), 0, 0x50000);
++	/* Enable Interrupt Gate 5 while preserving existing Z-bus routes */
++	_rdmsr(DIVIL_MSR_REG(PIC_ZSEL_LOW), &hi, &lo);
++	lo &= ~0x000f0000;
++	lo |= (CS5536_MFGPT_INTR << 16);
++	_wrmsr(DIVIL_MSR_REG(PIC_ZSEL_LOW), hi, lo);
+ 
+ 	/* get MFGPT base address */
+ 	_rdmsr(DIVIL_MSR_REG(DIVIL_LBAR_MFGPT), &basehi, &mfgpt_base);
