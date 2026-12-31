@@ -106,6 +106,9 @@ make -C buildroot O="$OUT" BR2_EXTERNAL="$PWD" BR2_DL_DIR="$HOME/br2-dl" BR2_CCA
 
 ### Host-side tests & defconfig validation
 
+See [TESTING.md](TESTING.md) for the full regression plan, including guest,
+upgrade, graphical, and hardware cases.
+
 Run all host unit tests (requires Linux `/proc` for `card-launcher` tests):
 
 ```sh
