@@ -1682,7 +1682,7 @@ finally:
                 fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 37, 127, 0, 0))
                 screen.resize(37, 127)
                 os.kill(proc.pid, signal.SIGWINCH)
-                drain_until("ScanNet00")
+                drain_until("ScanNet09")
                 self.assertEqual(screen.scroll_count, 0)
                 self.assertIsNotNone(screen.find_row("SavedNet01"))
                 self.assertIsNotNone(screen.find_row("SavedNet07"))
@@ -1692,6 +1692,128 @@ finally:
                 os.write(master, f"\x1b[<0;10;{scan0_wide_row}M".encode())
                 drain_until("Switching to saved network 'ScanNet00'")
                 self.assertEqual(wpa.networks[wpa.current_id]["ssid"], "ScanNet00")
+            finally:
+                proc.terminate(); proc.wait(timeout=5)
+                os.close(master); os.close(slave)
+                wpa.close()
+
+    def test_wifi_popup_tiny_terminal_visibility_and_action_guards(self):
+        import fcntl, struct, termios
+
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            net, rfkill, _ = make_fake_sysfs(base)
+            ctrl_dir = base / "wpa_ctrl"
+            wpa = MockWpaServer(ctrl_dir, "wlan0")
+            wpa.networks = {
+                0: {"ssid": "SavedZero", "psk": "secret1234", "key_mgmt": "WPA-PSK", "priority": 0},
+                1: {"ssid": "SavedOne", "psk": "secret1234", "key_mgmt": "WPA-PSK", "priority": 1},
+            }
+            wpa.next_id = 2
+            wpa.current_id = 1
+            wpa.scan_results = [
+                ("aa:bb:cc:dd:ee:00", 5180, -40, "[ESS]", "ScanZero"),
+            ]
+            wpa.scan_delay = 0.05
+            wpa.post_scan_results = list(wpa.scan_results)
+
+            wm = base / "carddeck-wm"
+            wm.write_text("#!/bin/sh\nexit 0\n")
+            wm.chmod(0o755)
+            env = dict(
+                os.environ,
+                PATH=str(base) + os.pathsep + os.environ["PATH"],
+                CARDDECK_STATE_DIR=str(base / "state"),
+                CARDDECK_SOCKET=str(base / "launcher.sock"),
+                CARDDECK_CARD_RUN=str(self.card_run),
+                CARDDECK_NET_SYSFS=str(net),
+                CARDDECK_RFKILL_SYSFS=str(rfkill),
+                CARDDECK_WPA_CTRL_DIR=str(ctrl_dir),
+                CARDDECK_WIFI_IFACE="wlan0",
+                CARDDECK_NO_FACTORY_SEED="1",
+            )
+            master, slave = pty.openpty()
+            # 80x7: 1 list row available; when cursor starts at SavedZero, SavedZero MUST be rendered
+            fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 7, 80, 0, 0))
+            proc = subprocess.Popen(
+                [self.launcher], stdin=slave, stdout=slave, stderr=slave, env=env
+            )
+            out = bytearray()
+
+            def wait_for(needle, timeout=5.0):
+                deadline = time.monotonic() + timeout
+                while time.monotonic() < deadline:
+                    if select.select([master], [], [], 0.05)[0]:
+                        out.extend(os.read(master, 4096))
+                    if needle in out:
+                        return
+                self.fail(f"timed out waiting for {needle!r}; out={out[-1200:]!r}")
+
+            def last_frame():
+                return bytes(out.split(b"\x1b[H\x1b[2J")[-1])
+
+            try:
+                wait_for(b"SavedOne")
+                out.clear()
+                os.write(master, b"w")
+                wait_for(b"Scan complete (1 nearby networks)")
+                frame = last_frame()
+                self.assertIn(b"[0]", frame)
+                self.assertIn(b"SavedZero", frame)
+
+                # Moving cursor into Nearby section swaps the 1 visible list row to ScanZero
+                out.clear()
+                os.write(master, b"jj")
+                wait_for(b"ScanZero")
+                frame = last_frame()
+                self.assertIn(b"ScanZero", frame)
+                self.assertNotIn(b"[0]", frame)
+                self.assertNotIn(b"[1]", frame)
+
+                # Moving back to SavedZero makes SavedZero visible again; Enter connects it
+                out.clear()
+                os.write(master, b"kk")
+                wait_for(b"[0]")
+                os.write(master, b"\n")
+                wait_for(b"Switching to saved network 'SavedZero'")
+                self.assertEqual(wpa.current_id, 0)
+
+                # Shrink to 80x6 (0 list rows available): selection is hidden; d, e, Enter must NOT act
+                out.clear()
+                fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 6, 80, 0, 0))
+                os.kill(proc.pid, signal.SIGWINCH)
+                wait_for(b"Terminal too short to display selection; resize taller")
+                frame = last_frame()
+                self.assertNotIn(b"[0]", frame)
+                self.assertNotIn(b"[1]", frame)
+                self.assertNotIn(b"ScanZero", frame)
+
+                os.write(master, b"d")
+                wait_for(b"\x1b[1;31mTerminal too short to display selection; resize taller")
+                self.assertEqual(set(wpa.networks.keys()), {0, 1})
+
+                out.clear()
+                os.write(master, b"e")
+                wait_for(b"\x1b[1;31mTerminal too short to display selection; resize taller")
+                self.assertNotIn(b"New SSID", out)
+
+                out.clear()
+                os.write(master, b"j\n")
+                wait_for(b"\x1b[1;31mTerminal too short to display selection; resize taller")
+                self.assertEqual(wpa.current_id, 0)
+
+                # 80x7 with 0 scan results also has list_avail == 0 (scan placeholder takes the 1 row): d must NOT delete SavedZero
+                wpa.scan_results = []
+                wpa.post_scan_results = []
+                fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 7, 80, 0, 0))
+                os.kill(proc.pid, signal.SIGWINCH)
+                out.clear()
+                os.write(master, b"s")
+                wait_for(b"no scan results")
+                out.clear()
+                os.write(master, b"d")
+                wait_for(b"\x1b[1;31mTerminal too short to display selection; resize taller")
+                self.assertEqual(set(wpa.networks.keys()), {0, 1})
             finally:
                 proc.terminate(); proc.wait(timeout=5)
                 os.close(master); os.close(slave)

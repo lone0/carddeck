@@ -130,8 +130,14 @@ static void update_viewport(struct wifi_popup *p)
 	scan_want = p->scan_count < WIFI_POPUP_MAX_SCAN_VIS ?
 		p->scan_count : WIFI_POPUP_MAX_SCAN_VIS;
 
-	half_saved = (size_t)list_avail / 2;
-	half_scan = (size_t)list_avail - half_saved;
+	if (list_avail == 1 && saved_want > 0 && scan_want > 0 &&
+			p->cursor >= 0 && p->cursor < (int)p->saved_count) {
+		half_saved = 1;
+		half_scan = 0;
+	} else {
+		half_saved = (size_t)list_avail / 2;
+		half_scan = (size_t)list_avail - half_saved;
+	}
 	s_cap = saved_want < half_saved ? saved_want : half_saved;
 	n_cap = scan_want < half_scan ? scan_want : half_scan;
 	rem = (size_t)list_avail - (s_cap + n_cap);
@@ -281,18 +287,19 @@ static void clamp_cursor(struct wifi_popup *p)
 {
 	int total = (int)(p->saved_count + p->scan_count);
 
-	update_viewport(p);
-
 	if (total <= 0) {
 		p->cursor = 0;
 		p->saved_scroll = 0;
 		p->scan_scroll = 0;
+		update_viewport(p);
 		return;
 	}
 	if (p->cursor < 0)
 		p->cursor = 0;
 	if (p->cursor >= total)
 		p->cursor = total - 1;
+
+	update_viewport(p);
 
 	if (p->saved_cap == 0 || p->saved_count <= p->saved_cap) {
 		p->saved_scroll = 0;
@@ -322,6 +329,25 @@ static void clamp_cursor(struct wifi_popup *p)
 			else if (idx >= p->scan_scroll + p->scan_cap)
 				p->scan_scroll = idx - p->scan_cap + 1;
 		}
+	}
+}
+
+static bool selection_is_visible(const struct wifi_popup *p)
+{
+	int total = (int)(p->saved_count + p->scan_count);
+
+	if (total <= 0 || p->cursor < 0 || p->cursor >= total)
+		return false;
+	if (p->cursor < (int)p->saved_count) {
+		size_t idx = (size_t)p->cursor;
+		return p->saved_cap > 0 &&
+			idx >= p->saved_scroll &&
+			idx < p->saved_scroll + p->saved_cap;
+	} else {
+		size_t idx = (size_t)(p->cursor - (int)p->saved_count);
+		return p->scan_cap > 0 &&
+			idx >= p->scan_scroll &&
+			idx < p->scan_scroll + p->scan_cap;
 	}
 }
 
@@ -488,8 +514,9 @@ void wifi_popup_render(struct wifi_popup *p)
 	}
 	emit_popup_line(&row, p->term_rows, p->term_cols, line);
 	if (p->saved_count == 0) {
-		emit_popup_line(&row, p->term_rows, p->term_cols,
-			"  \033[90m(no saved profiles)\033[0m");
+		if (row <= p->term_rows - 2)
+			emit_popup_line(&row, p->term_rows, p->term_cols,
+				"  \033[90m(no saved profiles)\033[0m");
 	} else if (p->saved_cap > 0 && row <= p->term_rows) {
 		size_t vis = p->saved_count - p->saved_scroll;
 		if (vis > p->saved_cap)
@@ -539,12 +566,14 @@ void wifi_popup_render(struct wifi_popup *p)
 	}
 	emit_popup_line(&row, p->term_rows, p->term_cols, line);
 	if (p->scan_count == 0) {
-		if (p->scanning)
-			emit_popup_line(&row, p->term_rows, p->term_cols,
-				"  \033[33m(scanning nearby networks...)\033[0m");
-		else
-			emit_popup_line(&row, p->term_rows, p->term_cols,
-				"  \033[90m(no scan results — press s to scan, or a to add manually)\033[0m");
+		if (row <= p->term_rows - 1) {
+			if (p->scanning)
+				emit_popup_line(&row, p->term_rows, p->term_cols,
+					"  \033[33m(scanning nearby networks...)\033[0m");
+			else
+				emit_popup_line(&row, p->term_rows, p->term_cols,
+					"  \033[90m(no scan results — press s to scan, or a to add manually)\033[0m");
+		}
 	} else if (p->scan_cap > 0 && row <= p->term_rows) {
 		size_t vis = p->scan_count - p->scan_scroll;
 		if (vis > p->scan_cap)
@@ -615,6 +644,11 @@ void wifi_popup_render(struct wifi_popup *p)
 		printf("\033[%d;1H", row);
 		print_ansi_line_clipped(line, max_cols);
 		printf("\033[0m\033[K\033[?25h");
+	} else if ((p->saved_count + p->scan_count > 0) &&
+			!selection_is_visible(p) && row <= p->term_rows &&
+			!(p->message[0] && p->message_is_err)) {
+		emit_popup_line(&row, p->term_rows, p->term_cols,
+			"  \033[33mTerminal too short to display selection; resize taller\033[0m");
 	} else if (p->message[0] && row <= p->term_rows) {
 		snprintf(line, sizeof(line), "  %s%s\033[0m",
 			p->message_is_err ? "\033[1;31m" : "\033[1;32m",
@@ -637,6 +671,13 @@ static void activate_cursor_item(struct wifi_popup *p)
 
 	if (!p->status.has_wifi || !p->status.wpa_reachable) {
 		snprintf(p->message, sizeof(p->message), "wpa_supplicant not running");
+		p->message_is_err = true;
+		return;
+	}
+	clamp_cursor(p);
+	if (p->saved_count + p->scan_count > 0 && !selection_is_visible(p)) {
+		snprintf(p->message, sizeof(p->message),
+			"Terminal too short to display selection; resize taller");
 		p->message_is_err = true;
 		return;
 	}
@@ -930,7 +971,12 @@ enum wifi_popup_result wifi_popup_handle_byte(struct wifi_popup *p,
 		break;
 	case 'e':
 	case 'E':
-		if (p->cursor < (int)p->saved_count) {
+		clamp_cursor(p);
+		if (p->saved_count + p->scan_count > 0 && !selection_is_visible(p)) {
+			snprintf(p->message, sizeof(p->message),
+				"Terminal too short to display selection; resize taller");
+			p->message_is_err = true;
+		} else if (p->cursor < (int)p->saved_count) {
 			p->pending_net_id = p->saved[p->cursor].id;
 			p->pending_ssid[0] = '\0';
 			p->pending_psk[0] = '\0';
@@ -943,7 +989,12 @@ enum wifi_popup_result wifi_popup_handle_byte(struct wifi_popup *p,
 		break;
 	case 'd':
 	case 'D':
-		if (p->cursor < (int)p->saved_count) {
+		clamp_cursor(p);
+		if (p->saved_count + p->scan_count > 0 && !selection_is_visible(p)) {
+			snprintf(p->message, sizeof(p->message),
+				"Terminal too short to display selection; resize taller");
+			p->message_is_err = true;
+		} else if (p->cursor < (int)p->saved_count) {
 			int id = p->saved[p->cursor].id;
 			char name[128];
 			snprintf(name, sizeof(name), "%s", p->saved[p->cursor].ssid);
