@@ -109,7 +109,8 @@ class InitGatingAndSeedingTests(unittest.TestCase):
         self.proc_mounts = self.dir / "proc_mounts"
         self.proc_mounts.write_text("")
         self.ready_file = self.dir / "run/carddeck-data.ready"
-        self.s42_log = self.dir / "s42.log"
+        self.ssd_log = self.dir / "ssd.log"
+        self.xsetroot_log = self.dir / "xsetroot.log"
 
         self.write_cmd(
             "mount",
@@ -121,11 +122,11 @@ class InitGatingAndSeedingTests(unittest.TestCase):
         )
         self.write_cmd(
             "start-stop-daemon",
-            '#!/bin/sh\nprintf "ssd:%s\\n" "$*" >> "$TEST_S42_LOG"\n',
+            '#!/bin/sh\nprintf "ssd:%s\\n" "$*" >> "$TEST_SSD_LOG"\n',
         )
         self.write_cmd(
             "xsetroot",
-            '#!/bin/sh\nprintf "xsetroot:%s\\n" "$*" >> "$TEST_S42_LOG"\n',
+            '#!/bin/sh\nprintf "xsetroot:%s\\n" "$*" >> "$TEST_XSETROOT_LOG"\n',
         )
 
         self.env = os.environ | {
@@ -140,7 +141,8 @@ class InitGatingAndSeedingTests(unittest.TestCase):
             "CARDDECK_MOUNT_RETRIES": "2",
             "CARDDECK_MOUNT_SLEEP": "0",
             "CARDDECK_DATA_INIT": str(S00_DATA),
-            "TEST_S42_LOG": str(self.s42_log),
+            "TEST_SSD_LOG": str(self.ssd_log),
+            "TEST_XSETROOT_LOG": str(self.xsetroot_log),
         }
 
     def write_cmd(self, name, contents):
@@ -164,7 +166,13 @@ class InitGatingAndSeedingTests(unittest.TestCase):
         )
         self.assertNotEqual(s42.returncode, 0)
         self.assertIn("FAIL", s42.stdout)
-        self.assertFalse(self.s42_log.exists())
+        self.assertFalse(self.ssd_log.exists())
+        if Path("/tmp/.X11-unix/X0").is_socket():
+            self.assertEqual(
+                self.xsetroot_log.read_text(), "xsetroot:-solid #5c1111\n"
+            )
+        else:
+            self.assertFalse(self.xsetroot_log.exists())
 
     def test_partial_seed_copy_failure_does_not_mark_initialized_and_retries(self):
         cp_count = self.dir / "cp.count"
