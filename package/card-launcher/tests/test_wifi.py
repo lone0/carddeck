@@ -1435,3 +1435,264 @@ finally:
                     wpa1.close()
                 if wpa2 is not None:
                     wpa2.close()
+
+    def test_wifi_popup_short_terminal_viewport_and_rendered_hit_testing(self):
+        import fcntl, struct, termios, unicodedata
+
+        class VtScreen:
+            def __init__(self, rows, cols):
+                self.rows = rows
+                self.cols = cols
+                self.grid = [[" "] * cols for _ in range(rows)]
+                self.r = 0
+                self.c = 0
+                self.pending_wrap = False
+                self.scroll_count = 0
+                self._buf = bytearray()
+
+            def resize(self, rows, cols):
+                self.rows = rows
+                self.cols = cols
+                self.grid = [[" "] * cols for _ in range(rows)]
+                self.r = 0
+                self.c = 0
+                self.pending_wrap = False
+
+            def _newline(self):
+                self.pending_wrap = False
+                if self.r + 1 >= self.rows:
+                    self.grid.pop(0)
+                    self.grid.append([" "] * self.cols)
+                    self.scroll_count += 1
+                else:
+                    self.r += 1
+
+            def _put_char(self, ch):
+                w = 2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
+                if self.pending_wrap or self.c + w > self.cols:
+                    self._newline()
+                    self.c = 0
+                self.grid[self.r][self.c] = ch
+                if w == 2 and self.c + 1 < self.cols:
+                    self.grid[self.r][self.c + 1] = ""
+                self.c += w
+                if self.c >= self.cols:
+                    self.c = self.cols - 1
+                    self.pending_wrap = True
+
+            def feed(self, data: bytes):
+                self._buf.extend(data)
+                text = self._buf.decode("utf-8", errors="ignore")
+                # Keep trailing incomplete UTF-8 sequence if any
+                for tail in range(1, min(4, len(self._buf)) + 1):
+                    try:
+                        self._buf[-tail:].decode("utf-8")
+                    except UnicodeDecodeError:
+                        if tail < len(self._buf) and (self._buf[-tail] & 0x80):
+                            text = self._buf[:-tail].decode("utf-8", errors="ignore")
+                            self._buf = self._buf[-tail:]
+                            break
+                else:
+                    self._buf.clear()
+
+                i = 0
+                n = len(text)
+                while i < n:
+                    ch = text[i]
+                    if ch == "\x1b" and i + 1 < n and text[i + 1] == "[":
+                        j = i + 2
+                        while j < n and not ("@" <= text[j] <= "~"):
+                            j += 1
+                        if j >= n:
+                            self._buf = bytearray(text[i:].encode("utf-8")) + self._buf
+                            break
+                        params = text[i + 2:j]
+                        cmd = text[j]
+                        i = j + 1
+                        if cmd == "H":
+                            parts = params.split(";") if params else []
+                            rr = int(parts[0]) - 1 if len(parts) >= 1 and parts[0] else 0
+                            cc = int(parts[1]) - 1 if len(parts) >= 2 and parts[1] else 0
+                            self.r = max(0, min(self.rows - 1, rr))
+                            self.c = max(0, min(self.cols - 1, cc))
+                            self.pending_wrap = False
+                        elif cmd == "J":
+                            mode = int(params) if params.isdigit() else 0
+                            if mode == 2:
+                                self.grid = [[" "] * self.cols for _ in range(self.rows)]
+                            elif mode == 0:
+                                for x in range(self.c, self.cols):
+                                    self.grid[self.r][x] = " "
+                                for row_idx in range(self.r + 1, self.rows):
+                                    self.grid[row_idx] = [" "] * self.cols
+                        elif cmd == "K":
+                            for x in range(self.c, self.cols):
+                                self.grid[self.r][x] = " "
+                        continue
+                    if ch == "\r":
+                        self.c = 0
+                        self.pending_wrap = False
+                    elif ch == "\n":
+                        self._newline()
+                    elif ch == "\b":
+                        self.c = max(0, self.c - 1)
+                        self.pending_wrap = False
+                    elif ord(ch) >= 0x20:
+                        self._put_char(ch)
+                    i += 1
+
+            def lines(self):
+                return ["".join(row).rstrip() for row in self.grid]
+
+            def find_row(self, needle):
+                for idx, ln in enumerate(self.lines(), start=1):
+                    if needle in ln:
+                        return idx
+                return None
+
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            net, rfkill, _ = make_fake_sysfs(base)
+            ctrl_dir = base / "wpa_ctrl"
+            wpa = MockWpaServer(ctrl_dir, "wlan0")
+            # Long connected SSID that would exceed 80 columns on the Status line if unclipped
+            long_ssid = "VeryLongEnterpriseNetworkName001"
+            wpa.networks = {
+                0: {"ssid": long_ssid, "psk": "secret1234", "key_mgmt": "WPA-PSK", "priority": 0},
+                **{
+                    i: {"ssid": f"SavedNet{i:02d}", "psk": "secret1234", "key_mgmt": "WPA-PSK", "priority": i}
+                    for i in range(1, 8)
+                },
+            }
+            wpa.next_id = 8
+            wpa.current_id = 0
+            wpa.scan_results = [
+                ("aa:bb:cc:dd:ee:00", 5180, -40, "[ESS]", "ScanNet00"),
+                *[
+                    (f"aa:bb:cc:dd:ee:{i:02x}", 5180, -40 - i, "[WPA2-PSK-CCMP][ESS]", f"ScanNet{i:02d}")
+                    for i in range(1, 10)
+                ],
+            ]
+            wpa.scan_delay = 0.05
+            wpa.post_scan_results = list(wpa.scan_results)
+
+            wm = base / "carddeck-wm"
+            wm.write_text("#!/bin/sh\nexit 0\n")
+            wm.chmod(0o755)
+            env = dict(
+                os.environ,
+                PATH=str(base) + os.pathsep + os.environ["PATH"],
+                CARDDECK_STATE_DIR=str(base / "state"),
+                CARDDECK_SOCKET=str(base / "launcher.sock"),
+                CARDDECK_CARD_RUN=str(self.card_run),
+                CARDDECK_NET_SYSFS=str(net),
+                CARDDECK_RFKILL_SYSFS=str(rfkill),
+                CARDDECK_WPA_CTRL_DIR=str(ctrl_dir),
+                CARDDECK_WIFI_IFACE="wlan0",
+                CARDDECK_NO_FACTORY_SEED="1",
+            )
+            master, slave = pty.openpty()
+            # Real 80x24 short terminal via TIOCSWINSZ (reproduces the GNU screen 80x24 setup)
+            fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
+            proc = subprocess.Popen(
+                [self.launcher], stdin=slave, stdout=slave, stderr=slave, env=env
+            )
+            screen = VtScreen(24, 80)
+            raw_out = bytearray()
+
+            def drain_until(needle, timeout=5.0):
+                deadline = time.monotonic() + timeout
+                while time.monotonic() < deadline:
+                    if select.select([master], [], [], 0.05)[0]:
+                        chunk = os.read(master, 4096)
+                        raw_out.extend(chunk)
+                        screen.feed(chunk)
+                    if screen.find_row(needle) is not None:
+                        return
+                self.fail(
+                    f"timed out waiting for {needle!r} on screen; lines={screen.lines()!r}"
+                )
+
+            try:
+                drain_until(long_ssid[:20])
+                screen.scroll_count = 0
+                os.write(master, b"w")
+                drain_until("Scan complete (10 nearby networks)")
+
+                # 1. Popup MUST fit inside 80x24 without scrolling the terminal or wrapping Status
+                self.assertEqual(screen.scroll_count, 0, f"80x24 terminal scrolled: {screen.lines()!r}")
+                self.assertEqual(screen.find_row("CARD-DECK: WIFI PROFILES"), 1)
+                self.assertIsNotNone(screen.find_row("Saved Networks (1-7/8)"))
+                self.assertIsNotNone(screen.find_row("Nearby Networks (1-7/10)"))
+                self.assertIsNotNone(screen.find_row("ScanNet00"))
+                self.assertIsNone(screen.find_row("SavedNet07"))
+                self.assertIsNone(screen.find_row("ScanNet07"))
+
+                # 2. Clicking ScanNet00 at its ACTUAL rendered screen row must connect ScanNet00 (NOT SavedNet05!)
+                scan0_row = screen.find_row("ScanNet00")
+                self.assertIsNotNone(scan0_row)
+                os.write(master, f"\x1b[<0;10;{scan0_row}M".encode())
+                drain_until("Connected to open network 'ScanNet00'")
+                self.assertNotEqual(wpa.current_id, 5)
+                self.assertEqual(wpa.networks[wpa.current_id]["ssid"], "ScanNet00")
+                self.assertEqual(screen.scroll_count, 0)
+
+                # 3. Scroll up to SavedNet00 (SavedNet07 leaves viewport), then down to SavedNet07 and click it
+                os.write(master, b"k" * 8)
+                drain_until(long_ssid[:20])
+                self.assertIsNone(screen.find_row("SavedNet07"))
+                os.write(master, b"j" * 7)
+                drain_until("SavedNet07")
+                self.assertEqual(screen.scroll_count, 0)
+                saved7_row = screen.find_row("SavedNet07")
+                self.assertIsNotNone(saved7_row)
+                os.write(master, f"\x1b[<0;10;{saved7_row}M".encode())
+                drain_until("Switching to saved network 'SavedNet07'")
+                self.assertEqual(wpa.current_id, 7)
+
+                # 4. Scroll down into Nearby viewport to bring ScanNet09 into view and click it
+                os.write(master, b"j" * 11)
+                drain_until("ScanNet09")
+                self.assertEqual(screen.scroll_count, 0)
+                scan9_row = screen.find_row("ScanNet09")
+                self.assertIsNotNone(scan9_row)
+                os.write(master, f"\x1b[<0;10;{scan9_row}M".encode())
+                drain_until("Passphrase (Enter=connect")
+                self.assertEqual(screen.scroll_count, 0)
+                os.write(master, b"\x1b")
+                drain_until("Cancelled")
+
+                # 5. Shrink even further to 50x16 via TIOCSWINSZ + SIGWINCH -> no wrap, no scroll, click works
+                fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 16, 50, 0, 0))
+                screen.resize(16, 50)
+                os.kill(proc.pid, signal.SIGWINCH)
+                drain_until("ScanNet09")
+                self.assertEqual(screen.scroll_count, 0)
+                self.assertEqual(screen.find_row("CARD-DECK: WIFI PROFILES"), 1)
+                scan9_short_row = screen.find_row("ScanNet09")
+                self.assertIsNotNone(scan9_short_row)
+                self.assertLessEqual(scan9_short_row, 15)
+                os.write(master, f"\x1b[<0;10;{scan9_short_row}M".encode())
+                drain_until("Passphrase (Enter=connect")
+                self.assertEqual(screen.scroll_count, 0)
+                os.write(master, b"\x1b")
+                drain_until("Cancelled")
+
+                # 6. Expand to 127x37 via TIOCSWINSZ + SIGWINCH -> SavedNet01..07 + ScanNet00..09 visible at once
+                fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 37, 127, 0, 0))
+                screen.resize(37, 127)
+                os.kill(proc.pid, signal.SIGWINCH)
+                drain_until("ScanNet00")
+                self.assertEqual(screen.scroll_count, 0)
+                self.assertIsNotNone(screen.find_row("SavedNet01"))
+                self.assertIsNotNone(screen.find_row("SavedNet07"))
+                self.assertIsNotNone(screen.find_row("ScanNet00"))
+                self.assertIsNotNone(screen.find_row("ScanNet09"))
+                scan0_wide_row = screen.find_row("ScanNet00")
+                os.write(master, f"\x1b[<0;10;{scan0_wide_row}M".encode())
+                drain_until("Switching to saved network 'ScanNet00'")
+                self.assertEqual(wpa.networks[wpa.current_id]["ssid"], "ScanNet00")
+            finally:
+                proc.terminate(); proc.wait(timeout=5)
+                os.close(master); os.close(slave)
+                wpa.close()

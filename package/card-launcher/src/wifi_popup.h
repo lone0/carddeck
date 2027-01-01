@@ -36,8 +36,12 @@ struct wifi_popup {
 	int cursor; /* 0..saved_count-1 = saved, saved_count..total-1 = scan */
 	size_t saved_scroll;
 	size_t scan_scroll;
+	size_t saved_cap;
+	size_t scan_cap;
 	size_t saved_vis;
 	size_t scan_vis;
+	int term_rows;
+	int term_cols;
 	int saved_first_row;
 	int scan_first_row;
 	enum wifi_popup_prompt prompt;

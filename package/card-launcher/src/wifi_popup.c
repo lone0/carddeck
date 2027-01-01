@@ -6,7 +6,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <time.h>
+#include <unistd.h>
 
 static time_t mono_sec(void)
 {
@@ -17,43 +19,180 @@ static time_t mono_sec(void)
 	return time(NULL);
 }
 
+static int utf8_next_cols(const char *s, size_t *bytes_out)
+{
+	unsigned char c = (unsigned char)s[0];
+	uint32_t cp = c;
+	size_t n = 1;
+
+	if (c < 0x80) {
+		n = 1;
+	} else if ((c & 0xE0) == 0xC0 && s[1]) {
+		cp = ((uint32_t)(c & 0x1F) << 6) | ((unsigned char)s[1] & 0x3F);
+		n = 2;
+	} else if ((c & 0xF0) == 0xE0 && s[1] && s[2]) {
+		cp = ((uint32_t)(c & 0x0F) << 12) |
+			(((uint32_t)(unsigned char)s[1] & 0x3F) << 6) |
+			((unsigned char)s[2] & 0x3F);
+		n = 3;
+	} else if ((c & 0xF8) == 0xF0 && s[1] && s[2] && s[3]) {
+		cp = ((uint32_t)(c & 0x07) << 18) |
+			(((uint32_t)(unsigned char)s[1] & 0x3F) << 12) |
+			(((uint32_t)(unsigned char)s[2] & 0x3F) << 6) |
+			((unsigned char)s[3] & 0x3F);
+		n = 4;
+	}
+	if (bytes_out)
+		*bytes_out = n;
+	if ((cp >= 0x1100 && cp <= 0x115F) ||
+			(cp >= 0x2E80 && cp <= 0xA4CF) ||
+			(cp >= 0xAC00 && cp <= 0xD7A3) ||
+			(cp >= 0xF900 && cp <= 0xFAFF) ||
+			(cp >= 0xFF00 && cp <= 0xFF60) ||
+			cp >= 0x1F300)
+		return 2;
+	return 1;
+}
+
 static int utf8_display_cols(const char *s)
 {
 	int cols = 0;
 
 	while (s && *s) {
-		unsigned char c = (unsigned char)*s;
-		uint32_t cp = c;
 		size_t n = 1;
-		if (c < 0x80) {
-			n = 1;
-		} else if ((c & 0xE0) == 0xC0 && s[1]) {
-			cp = ((uint32_t)(c & 0x1F) << 6) | ((unsigned char)s[1] & 0x3F);
-			n = 2;
-		} else if ((c & 0xF0) == 0xE0 && s[1] && s[2]) {
-			cp = ((uint32_t)(c & 0x0F) << 12) |
-				(((uint32_t)(unsigned char)s[1] & 0x3F) << 6) |
-				((unsigned char)s[2] & 0x3F);
-			n = 3;
-		} else if ((c & 0xF8) == 0xF0 && s[1] && s[2] && s[3]) {
-			cp = ((uint32_t)(c & 0x07) << 18) |
-				(((uint32_t)(unsigned char)s[1] & 0x3F) << 12) |
-				(((uint32_t)(unsigned char)s[2] & 0x3F) << 6) |
-				((unsigned char)s[3] & 0x3F);
-			n = 4;
-		}
-		if ((cp >= 0x1100 && cp <= 0x115F) ||
-				(cp >= 0x2E80 && cp <= 0xA4CF) ||
-				(cp >= 0xAC00 && cp <= 0xD7A3) ||
-				(cp >= 0xF900 && cp <= 0xFAFF) ||
-				(cp >= 0xFF00 && cp <= 0xFF60) ||
-				cp >= 0x1F300)
-			cols += 2;
-		else
-			cols += 1;
+		cols += utf8_next_cols(s, &n);
 		s += n;
 	}
 	return cols;
+}
+
+static void get_term_size(int *cols_out, int *rows_out)
+{
+	struct winsize ws = {0};
+	int cols = 0, rows = 0;
+
+	if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) == 0) {
+		if (ws.ws_col > 0)
+			cols = ws.ws_col;
+		if (ws.ws_row > 0)
+			rows = ws.ws_row;
+	}
+	if ((cols <= 0 || rows <= 0) && ioctl(STDIN_FILENO, TIOCGWINSZ, &ws) == 0) {
+		if (cols <= 0 && ws.ws_col > 0)
+			cols = ws.ws_col;
+		if (rows <= 0 && ws.ws_row > 0)
+			rows = ws.ws_row;
+	}
+	if (cols <= 0) {
+		const char *ec = getenv("COLUMNS");
+		if (ec && *ec)
+			cols = atoi(ec);
+	}
+	if (rows <= 0) {
+		const char *er = getenv("LINES");
+		if (er && *er)
+			rows = atoi(er);
+	}
+	if (cols <= 0)
+		cols = 120;
+	if (rows <= 0)
+		rows = 36;
+	*cols_out = cols;
+	*rows_out = rows;
+}
+
+static void update_viewport(struct wifi_popup *p)
+{
+	bool compact;
+	int fixed, placeholders, avail, list_avail;
+	size_t saved_want, scan_want;
+	size_t half_saved, half_scan, s_cap, n_cap, rem;
+
+	get_term_size(&p->term_cols, &p->term_rows);
+	compact = (p->term_rows < 14);
+	fixed = 1 /* title */
+		+ (compact ? 0 : 1) /* blank */
+		+ (p->status.has_wifi ? 2 : 1) /* status */
+		+ (compact ? 0 : 1) /* blank */
+		+ 1 /* saved header */
+		+ (compact ? 0 : 1) /* blank */
+		+ 1 /* nearby header */
+		+ (compact ? 0 : 1) + 1; /* footer blank + message/prompt */
+
+	avail = p->term_rows - fixed;
+	placeholders = (p->saved_count == 0 ? 1 : 0) + (p->scan_count == 0 ? 1 : 0);
+	list_avail = avail - placeholders;
+	if (list_avail < 0)
+		list_avail = 0;
+
+	saved_want = p->saved_count < WIFI_POPUP_MAX_SAVED_VIS ?
+		p->saved_count : WIFI_POPUP_MAX_SAVED_VIS;
+	scan_want = p->scan_count < WIFI_POPUP_MAX_SCAN_VIS ?
+		p->scan_count : WIFI_POPUP_MAX_SCAN_VIS;
+
+	half_saved = (size_t)list_avail / 2;
+	half_scan = (size_t)list_avail - half_saved;
+	s_cap = saved_want < half_saved ? saved_want : half_saved;
+	n_cap = scan_want < half_scan ? scan_want : half_scan;
+	rem = (size_t)list_avail - (s_cap + n_cap);
+
+	if (rem > 0 && s_cap < saved_want) {
+		size_t add = saved_want - s_cap;
+		if (add > rem)
+			add = rem;
+		s_cap += add;
+		rem -= add;
+	}
+	if (rem > 0 && n_cap < scan_want) {
+		size_t add = scan_want - n_cap;
+		if (add > rem)
+			add = rem;
+		n_cap += add;
+		rem -= add;
+	}
+
+	p->saved_cap = s_cap;
+	p->scan_cap = n_cap;
+}
+
+static void print_ansi_line_clipped(const char *s, int max_cols)
+{
+	int cols = 0;
+
+	while (s && *s) {
+		if (s[0] == '\033' && s[1] == '[') {
+			size_t len = 2;
+			while (s[len] && ((unsigned char)s[len] < 0x40 || (unsigned char)s[len] > 0x7E))
+				len++;
+			if (s[len])
+				len++;
+			fwrite(s, 1, len, stdout);
+			s += len;
+			continue;
+		}
+		size_t n = 1;
+		int w = utf8_next_cols(s, &n);
+		if (cols + w > max_cols)
+			break;
+		fwrite(s, 1, n, stdout);
+		cols += w;
+		s += n;
+	}
+}
+
+static void emit_popup_line(int *row, int term_rows, int term_cols, const char *s)
+{
+	int max_cols = term_cols > 1 ? term_cols - 1 : 1;
+
+	if (*row > term_rows)
+		return;
+	printf("\033[%d;1H", *row);
+	if (s && *s)
+		print_ansi_line_clipped(s, max_cols);
+	printf("\033[0m\033[K");
+	if (*row < term_rows)
+		putchar('\n');
+	(*row)++;
 }
 
 void wifi_render_status_line(int row, int *wifi_col_start, int *wifi_col_end,
@@ -142,6 +281,8 @@ static void clamp_cursor(struct wifi_popup *p)
 {
 	int total = (int)(p->saved_count + p->scan_count);
 
+	update_viewport(p);
+
 	if (total <= 0) {
 		p->cursor = 0;
 		p->saved_scroll = 0;
@@ -153,33 +294,33 @@ static void clamp_cursor(struct wifi_popup *p)
 	if (p->cursor >= total)
 		p->cursor = total - 1;
 
-	if (p->saved_count <= WIFI_POPUP_MAX_SAVED_VIS) {
+	if (p->saved_cap == 0 || p->saved_count <= p->saved_cap) {
 		p->saved_scroll = 0;
 	} else {
-		size_t max_off = p->saved_count - WIFI_POPUP_MAX_SAVED_VIS;
+		size_t max_off = p->saved_count - p->saved_cap;
 		if (p->saved_scroll > max_off)
 			p->saved_scroll = max_off;
 		if (p->cursor < (int)p->saved_count) {
 			size_t idx = (size_t)p->cursor;
 			if (idx < p->saved_scroll)
 				p->saved_scroll = idx;
-			else if (idx >= p->saved_scroll + WIFI_POPUP_MAX_SAVED_VIS)
-				p->saved_scroll = idx - WIFI_POPUP_MAX_SAVED_VIS + 1;
+			else if (idx >= p->saved_scroll + p->saved_cap)
+				p->saved_scroll = idx - p->saved_cap + 1;
 		}
 	}
 
-	if (p->scan_count <= WIFI_POPUP_MAX_SCAN_VIS) {
+	if (p->scan_cap == 0 || p->scan_count <= p->scan_cap) {
 		p->scan_scroll = 0;
 	} else {
-		size_t max_off = p->scan_count - WIFI_POPUP_MAX_SCAN_VIS;
+		size_t max_off = p->scan_count - p->scan_cap;
 		if (p->scan_scroll > max_off)
 			p->scan_scroll = max_off;
 		if (p->cursor >= (int)p->saved_count) {
 			size_t idx = (size_t)(p->cursor - (int)p->saved_count);
 			if (idx < p->scan_scroll)
 				p->scan_scroll = idx;
-			else if (idx >= p->scan_scroll + WIFI_POPUP_MAX_SCAN_VIS)
-				p->scan_scroll = idx - WIFI_POPUP_MAX_SCAN_VIS + 1;
+			else if (idx >= p->scan_scroll + p->scan_cap)
+				p->scan_scroll = idx - p->scan_cap + 1;
 		}
 	}
 }
@@ -269,119 +410,152 @@ void wifi_popup_handle_wpa_event(struct wifi_popup *p)
 void wifi_popup_render(struct wifi_popup *p)
 {
 	int row = 1;
+	bool compact;
+	char line[512];
 
 	clamp_cursor(p);
+	compact = (p->term_rows < 14);
+	p->saved_first_row = 0;
+	p->saved_vis = 0;
+	p->scan_first_row = 0;
+	p->scan_vis = 0;
+
 	printf("\033[H\033[2J\033[?25l");
-	printf("\033[1;36mCARD-DECK: WIFI PROFILES\033[0m"
-		"          \033[90m[Esc/q] Back   [m] Live Monitor\033[0m\033[K\n\n");
-	row += 2;
+	snprintf(line, sizeof(line),
+		"\033[1;36mCARD-DECK: WIFI PROFILES\033[0m"
+		"          \033[90m[Esc/q] Back   [m] Live Monitor\033[0m");
+	emit_popup_line(&row, p->term_rows, p->term_cols, line);
+	if (!compact)
+		emit_popup_line(&row, p->term_rows, p->term_cols, "");
 
 	/* Live status summary */
 	if (!p->status.has_wifi) {
-		printf("\033[33m  No wireless adapter detected.\033[0m");
-		if (p->status.eth_iface[0])
-			printf("  \033[90m(Wired: %s %s)\033[0m",
+		if (p->status.eth_iface[0]) {
+			snprintf(line, sizeof(line),
+				"\033[33m  No wireless adapter detected.\033[0m"
+				"  \033[90m(Wired: %s %s)\033[0m",
 				p->status.eth_iface,
 				p->status.eth_ipv4[0] ? p->status.eth_ipv4 : "no IP");
-		printf("\033[K\n");
-		row++;
+		} else {
+			snprintf(line, sizeof(line),
+				"\033[33m  No wireless adapter detected.\033[0m");
+		}
+		emit_popup_line(&row, p->term_rows, p->term_cols, line);
 	} else {
 		const char *bars = wifi_signal_bars(p->status.signal_dbm, p->status.has_signal);
 		const char *st_col = p->status.connected ? "\033[1;32m" : "\033[33m";
-		printf("  Status : %s%s %s (%s)\033[0m  iface: %s",
-			st_col, bars,
-			p->status.ssid[0] ? p->status.ssid : "(none)",
-			(p->status.rfkill_hard || p->status.rfkill_soft) ? "rfkill blocked" :
-			(p->status.state[0] ? p->status.state : "disconnected"),
-			p->status.iface);
-		if (p->status.has_signal)
-			printf("  %d dBm", p->status.signal_dbm);
-		printf("\033[K\n");
-		printf("  IP     : v4=%s   v6=%s\033[K\n",
+		if (p->status.has_signal) {
+			snprintf(line, sizeof(line),
+				"  Status : %s%s %s (%s)\033[0m  iface: %s  %d dBm",
+				st_col, bars,
+				p->status.ssid[0] ? p->status.ssid : "(none)",
+				(p->status.rfkill_hard || p->status.rfkill_soft) ? "rfkill blocked" :
+				(p->status.state[0] ? p->status.state : "disconnected"),
+				p->status.iface,
+				p->status.signal_dbm);
+		} else {
+			snprintf(line, sizeof(line),
+				"  Status : %s%s %s (%s)\033[0m  iface: %s",
+				st_col, bars,
+				p->status.ssid[0] ? p->status.ssid : "(none)",
+				(p->status.rfkill_hard || p->status.rfkill_soft) ? "rfkill blocked" :
+				(p->status.state[0] ? p->status.state : "disconnected"),
+				p->status.iface);
+		}
+		emit_popup_line(&row, p->term_rows, p->term_cols, line);
+		snprintf(line, sizeof(line),
+			"  IP     : v4=%s   v6=%s",
 			p->status.ipv4[0] ? p->status.ipv4 : "--",
 			p->status.ipv6[0] ? p->status.ipv6 : "--");
-		row += 2;
+		emit_popup_line(&row, p->term_rows, p->term_cols, line);
 	}
 
-	printf("\n");
-	row++;
+	if (!compact)
+		emit_popup_line(&row, p->term_rows, p->term_cols, "");
 
 	/* Saved Networks */
-	if (p->saved_count > WIFI_POPUP_MAX_SAVED_VIS) {
+	if (p->saved_cap > 0 && p->saved_count > p->saved_cap) {
 		size_t vis = p->saved_count - p->saved_scroll;
-		if (vis > WIFI_POPUP_MAX_SAVED_VIS)
-			vis = WIFI_POPUP_MAX_SAVED_VIS;
-		printf("\033[1;33mSaved Networks\033[0m \033[90m(%zu-%zu/%zu)\033[0m  "
-			"\033[90mEnter: connect  e: edit  d: forget  x: disconnect\033[0m\033[K\n",
+		if (vis > p->saved_cap)
+			vis = p->saved_cap;
+		snprintf(line, sizeof(line),
+			"\033[1;33mSaved Networks\033[0m \033[90m(%zu-%zu/%zu)\033[0m  "
+			"\033[90mEnter: connect  e: edit  d: forget  x: disconnect\033[0m",
 			p->saved_scroll + 1, p->saved_scroll + vis, p->saved_count);
 	} else {
-		printf("\033[1;33mSaved Networks\033[0m  \033[90mEnter: connect  e: edit  d: forget  x: disconnect\033[0m\033[K\n");
+		snprintf(line, sizeof(line),
+			"\033[1;33mSaved Networks\033[0m  \033[90mEnter: connect  e: edit  d: forget  x: disconnect\033[0m");
 	}
-	row++;
-	p->saved_first_row = row;
+	emit_popup_line(&row, p->term_rows, p->term_cols, line);
 	if (p->saved_count == 0) {
-		p->saved_vis = 0;
-		printf("  \033[90m(no saved profiles)\033[0m\033[K\n");
-		row++;
-	} else {
+		emit_popup_line(&row, p->term_rows, p->term_cols,
+			"  \033[90m(no saved profiles)\033[0m");
+	} else if (p->saved_cap > 0 && row <= p->term_rows) {
 		size_t vis = p->saved_count - p->saved_scroll;
-		if (vis > WIFI_POPUP_MAX_SAVED_VIS)
-			vis = WIFI_POPUP_MAX_SAVED_VIS;
-		p->saved_vis = vis;
-		for (size_t i = 0; i < vis; i++) {
+		if (vis > p->saved_cap)
+			vis = p->saved_cap;
+		p->saved_first_row = row;
+		for (size_t i = 0; i < vis && row <= p->term_rows; i++) {
 			size_t idx = p->saved_scroll + i;
 			bool sel = ((int)idx == p->cursor);
 			const struct wifi_saved_net *n = &p->saved[idx];
-			printf("%s  [%d] %c %-26.26s \033[90m%s prio=%d\033[0m\033[K\n",
+			snprintf(line, sizeof(line),
+				"%s  [%d] %c %-26.26s \033[90m%s prio=%d\033[0m",
 				sel ? "\033[7m>" : " ",
 				n->id,
 				n->current ? '*' : ' ',
 				n->ssid,
 				n->current ? "connected" : (n->disabled ? "disabled" : "saved"),
 				n->priority);
-			row++;
+			emit_popup_line(&row, p->term_rows, p->term_cols, line);
+			p->saved_vis++;
 		}
 	}
 
-	printf("\n");
-	row++;
+	if (!compact)
+		emit_popup_line(&row, p->term_rows, p->term_cols, "");
 
 	/* Nearby Scanned Networks */
 	if (p->scanning) {
 		long elapsed = (long)(mono_sec() - p->scan_started_at);
 		if (elapsed > 0)
-			printf("\033[1;33mNearby Networks\033[0m  \033[33mScanning... (%lds)\033[0m  \033[90ma: add hidden/new  Enter: connect\033[0m\033[K\n", elapsed);
+			snprintf(line, sizeof(line),
+				"\033[1;33mNearby Networks\033[0m  \033[33mScanning... (%lds)\033[0m  \033[90ma: add hidden/new  Enter: connect\033[0m",
+				elapsed);
 		else
-			printf("\033[1;33mNearby Networks\033[0m  \033[33mScanning...\033[0m  \033[90ma: add hidden/new  Enter: connect\033[0m\033[K\n");
-	} else if (p->scan_count > WIFI_POPUP_MAX_SCAN_VIS) {
+			snprintf(line, sizeof(line),
+				"\033[1;33mNearby Networks\033[0m  \033[33mScanning...\033[0m  \033[90ma: add hidden/new  Enter: connect\033[0m");
+	} else if (p->scan_cap > 0 && p->scan_count > p->scan_cap) {
 		size_t vis = p->scan_count - p->scan_scroll;
-		if (vis > WIFI_POPUP_MAX_SCAN_VIS)
-			vis = WIFI_POPUP_MAX_SCAN_VIS;
-		printf("\033[1;33mNearby Networks\033[0m \033[90m(%zu-%zu/%zu)\033[0m  "
-			"\033[90ms: rescan  a: add hidden/new  Enter: connect\033[0m\033[K\n",
+		if (vis > p->scan_cap)
+			vis = p->scan_cap;
+		snprintf(line, sizeof(line),
+			"\033[1;33mNearby Networks\033[0m \033[90m(%zu-%zu/%zu)\033[0m  "
+			"\033[90ms: rescan  a: add hidden/new  Enter: connect\033[0m",
 			p->scan_scroll + 1, p->scan_scroll + vis, p->scan_count);
 	} else {
-		printf("\033[1;33mNearby Networks\033[0m  \033[90ms: rescan  a: add hidden/new  Enter: connect\033[0m\033[K\n");
+		snprintf(line, sizeof(line),
+			"\033[1;33mNearby Networks\033[0m  \033[90ms: rescan  a: add hidden/new  Enter: connect\033[0m");
 	}
-	row++;
-	p->scan_first_row = row;
+	emit_popup_line(&row, p->term_rows, p->term_cols, line);
 	if (p->scan_count == 0) {
-		p->scan_vis = 0;
 		if (p->scanning)
-			printf("  \033[33m(scanning nearby networks...)\033[0m\033[K\n");
+			emit_popup_line(&row, p->term_rows, p->term_cols,
+				"  \033[33m(scanning nearby networks...)\033[0m");
 		else
-			printf("  \033[90m(no scan results — press s to scan, or a to add manually)\033[0m\033[K\n");
-		row++;
-	} else {
+			emit_popup_line(&row, p->term_rows, p->term_cols,
+				"  \033[90m(no scan results — press s to scan, or a to add manually)\033[0m");
+	} else if (p->scan_cap > 0 && row <= p->term_rows) {
 		size_t vis = p->scan_count - p->scan_scroll;
-		if (vis > WIFI_POPUP_MAX_SCAN_VIS)
-			vis = WIFI_POPUP_MAX_SCAN_VIS;
-		p->scan_vis = vis;
-		for (size_t i = 0; i < vis; i++) {
+		if (vis > p->scan_cap)
+			vis = p->scan_cap;
+		p->scan_first_row = row;
+		for (size_t i = 0; i < vis && row <= p->term_rows; i++) {
 			size_t idx = p->scan_scroll + i;
 			bool sel = ((int)(p->saved_count + idx) == p->cursor);
 			const struct wifi_scan_entry *e = &p->scan[idx];
-			printf("%s  %s %-24.24s %7s  %4d dBm  %-5s %s\033[0m\033[K\n",
+			snprintf(line, sizeof(line),
+				"%s  %s %-24.24s %7s  %4d dBm  %-5s %s\033[0m",
 				sel ? "\033[7m>" : " ",
 				wifi_signal_bars(e->signal_dbm, true),
 				e->ssid,
@@ -389,14 +563,20 @@ void wifi_popup_render(struct wifi_popup *p)
 				e->signal_dbm,
 				e->security,
 				e->is_saved ? "[saved]" : "");
-			row++;
+			emit_popup_line(&row, p->term_rows, p->term_cols, line);
+			p->scan_vis++;
 		}
 	}
 
-	printf("\n");
-	if (p->prompt != WIFI_PROMPT_NONE) {
+	if (!compact && row < p->term_rows)
+		emit_popup_line(&row, p->term_rows, p->term_cols, "");
+
+	if (p->prompt != WIFI_PROMPT_NONE && row <= p->term_rows) {
 		const char *label = "";
 		bool masked = false;
+		char val[sizeof(p->prompt_buf)];
+		int max_cols = p->term_cols > 1 ? p->term_cols - 1 : 1;
+
 		switch (p->prompt) {
 		case WIFI_PROMPT_CONNECT_PSK:
 			label = "Passphrase (Enter=connect, Esc=cancel)";
@@ -422,20 +602,25 @@ void wifi_popup_render(struct wifi_popup *p)
 		default:
 			break;
 		}
-		printf("\033[1;36m  %s:\033[0m ", label);
 		if (masked) {
-			for (size_t i = 0; i < p->prompt_len; i++)
-				putchar('*');
+			size_t n = p->prompt_len;
+			if (n >= sizeof(val))
+				n = sizeof(val) - 1;
+			memset(val, '*', n);
+			val[n] = '\0';
 		} else {
-			printf("%s", p->prompt_buf);
+			snprintf(val, sizeof(val), "%s", p->prompt_buf);
 		}
-		printf("\033[?25h\033[K\n");
-	} else if (p->message[0]) {
-		printf("  %s%s\033[0m\033[K\n",
+		snprintf(line, sizeof(line), "\033[1;36m  %s:\033[0m %s", label, val);
+		printf("\033[%d;1H", row);
+		print_ansi_line_clipped(line, max_cols);
+		printf("\033[0m\033[K\033[?25h");
+	} else if (p->message[0] && row <= p->term_rows) {
+		snprintf(line, sizeof(line), "  %s%s\033[0m",
 			p->message_is_err ? "\033[1;31m" : "\033[1;32m",
 			p->message);
+		emit_popup_line(&row, p->term_rows, p->term_cols, line);
 	}
-	printf("\033[J");
 	fflush(stdout);
 }
 

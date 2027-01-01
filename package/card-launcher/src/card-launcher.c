@@ -80,6 +80,7 @@ struct card_def {
 
 static volatile sig_atomic_t running = 1;
 static int sigchld_pipe[2] = {-1, -1};
+static int sigwinch_pipe[2] = {-1, -1};
 
 static void stop_launcher(int signal_number)
 {
@@ -95,6 +96,19 @@ static void handle_sigchld(int signal_number)
 	(void)signal_number;
 	if (sigchld_pipe[1] >= 0) {
 		ssize_t ignored = write(sigchld_pipe[1], &byte, 1);
+		(void)ignored;
+	}
+	errno = saved;
+}
+
+static void handle_sigwinch(int signal_number)
+{
+	int saved = errno;
+	char byte = 1;
+
+	(void)signal_number;
+	if (sigwinch_pipe[1] >= 0) {
+		ssize_t ignored = write(sigwinch_pipe[1], &byte, 1);
 		(void)ignored;
 	}
 	errno = saved;
@@ -1971,9 +1985,9 @@ static void wait_for_events(bool interactive, struct input_parser *parser,
 		return;
 
 	while (running) {
-		struct pollfd fds[6];
+		struct pollfd fds[7];
 		nfds_t nfds = 0;
-		int idx_sig = -1, idx_ipc = -1, idx_in = -1, idx_rfk = -1, idx_nl = -1, idx_wpa = -1;
+		int idx_sig = -1, idx_winch = -1, idx_ipc = -1, idx_in = -1, idx_rfk = -1, idx_nl = -1, idx_wpa = -1;
 		int timeout;
 		size_t prev_count = deck->count;
 
@@ -2024,6 +2038,13 @@ static void wait_for_events(bool interactive, struct input_parser *parser,
 			fds[nfds].revents = 0;
 			nfds++;
 		}
+		if (sigwinch_pipe[0] >= 0) {
+			idx_winch = (int)nfds;
+			fds[nfds].fd = sigwinch_pipe[0];
+			fds[nfds].events = POLLIN;
+			fds[nfds].revents = 0;
+			nfds++;
+		}
 		if (ipc_fd >= 0) {
 			idx_ipc = (int)nfds;
 			fds[nfds].fd = ipc_fd;
@@ -2068,6 +2089,22 @@ static void wait_for_events(bool interactive, struct input_parser *parser,
 		}
 		if (idx_sig >= 0 && (fds[idx_sig].revents & POLLIN))
 			reap_children(deck);
+		if (idx_winch >= 0 && (fds[idx_winch].revents & POLLIN)) {
+			char buf[64];
+			while (read(sigwinch_pipe[0], buf, sizeof(buf)) > 0)
+				;
+			if (deck->focused) {
+				if (deck->wifi_popup.open) {
+					wifi_popup_render(&deck->wifi_popup);
+				} else {
+					deck->dashboard_dirty = true;
+					deck->defs_dirty = true;
+					deck->slots_dirty = true;
+					deck->cards_dirty = true;
+					return;
+				}
+			}
+		}
 		if (idx_ipc >= 0 && (fds[idx_ipc].revents & POLLIN))
 			handle_ipc_clients(ipc_fd, deck);
 		if (idx_wpa >= 0 && (fds[idx_wpa].revents & POLLIN))
@@ -2200,6 +2237,18 @@ int main(int argc, char **argv)
 	action.sa_flags = SA_NOCLDSTOP;
 	sigaction(SIGCHLD, &action, NULL);
 
+	if (pipe(sigwinch_pipe) == 0) {
+		for (int i = 0; i < 2; i++) {
+			int fl = fcntl(sigwinch_pipe[i], F_GETFL, 0);
+			if (fl >= 0)
+				fcntl(sigwinch_pipe[i], F_SETFL, fl | O_NONBLOCK);
+			fcntl(sigwinch_pipe[i], F_SETFD, FD_CLOEXEC);
+		}
+	}
+	action.sa_handler = handle_sigwinch;
+	action.sa_flags = SA_RESTART;
+	sigaction(SIGWINCH, &action, NULL);
+
 	get_socket_path(sock_path, sizeof(sock_path));
 	ipc_fd = setup_ipc_socket(sock_path);
 	struct stat sock_st;
@@ -2312,6 +2361,10 @@ int main(int argc, char **argv)
 		close(sigchld_pipe[0]);
 	if (sigchld_pipe[1] >= 0)
 		close(sigchld_pipe[1]);
+	if (sigwinch_pipe[0] >= 0)
+		close(sigwinch_pipe[0]);
+	if (sigwinch_pipe[1] >= 0)
+		close(sigwinch_pipe[1]);
 	if (interactive) {
 		printf("\033[?1004l\033[?1000l\033[?1006l");
 		tcsetattr(STDIN_FILENO, TCSANOW, &original);
