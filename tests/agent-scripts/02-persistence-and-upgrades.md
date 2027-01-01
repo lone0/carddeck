@@ -23,8 +23,8 @@ and confirm the new rootfs actually booted.
    BEFORE_DECK=$(cat /var/lib/carddeck/deck)
    BEFORE_LIST=$(carddeck cards list)
    ```
-2. Deploy the newly built `rootfs.tar.gz` safely (ask user for the tarball
-   path):
+2. Deploy the newly built `rootfs.tar.gz` safely (if testing a real rootfs
+   upgrade; ask user for the tarball path):
    - Upload via default SFTP `scp` (never `scp -O` from virtiofs) to ext4
      `/_staging_rootfs.tar.gz` (never tmpfs `/var/tmp`).
    - Verify SHA-256 against `SHA256SUMS` and run `gzip -t /_staging_rootfs.tar.gz`.
@@ -88,8 +88,8 @@ session vars (`DISPLAY`, `XDG_RUNTIME_DIR`) stay fresh.
    card ID (or inside a newly opened shell card via PTY):
    - Set `export CARD_TEST_A="alpha_123"`
    - Modify `export CARD_TEST_A="beta_456"`
-   - Unset an inherited baseline variable (e.g., `unset MAIL` or an exported
-     baseline var)
+   - Unset an inherited baseline variable (e.g., `unset MAIL` or `unset HISTSIZE`
+     if exported, or export a baseline var before starting bash and `unset` it)
    - Trigger prompt hook so `card-env.bash` calls `card-run --save-env`.
 2. Restart the card (or reboot) with a DIFFERENT volatile `DISPLAY=:99.0` (or
    after real reboot) and inspect the restored environment inside that card:
@@ -116,14 +116,16 @@ confidentiality, and tamper rejection on the target machine.
    ```
    - **Check 1:** `.key` is `32` bytes with mode `-rw-------` (`0600`); every
      `*env.enc` file has mode `-rw-------` (`0600`).
-2. Create a temp `env.enc` with `card-run --save-env`, flip 1 byte inside the
-   ciphertext, and run `card-run --load-env`:
+2. Copy one `env.enc` (or create a temp one with `card-run --save-env`) into
+   `/tmp/env-tamper-test`, flip 1 byte inside the ciphertext, and run
+   `card-run --load-env`:
    ```sh
    mkdir -p /tmp/env-tamper-test
    CARD_TEST_SECRET="super_secret_token_99" \
      CARDDECK_STATE_DIR=/tmp/env-tamper-test \
      card-run --save-env /tmp/env-tamper-test/env.enc
    grep -q "super_secret_token_99" /tmp/env-tamper-test/env.enc && echo "PLAINTEXT_LEAK!" || echo "ENCRYPTED_OK"
+   # Flip 1 byte near end of file (MAC/ciphertext) and confirm load rejects it
    printf '\xff' | dd of=/tmp/env-tamper-test/env.enc bs=1 seek=40 conv=notrunc 2>/dev/null
    CARDDECK_STATE_DIR=/tmp/env-tamper-test \
      card-run --load-env /tmp/env-tamper-test/env.enc >/tmp/tamper.out 2>&1
@@ -149,7 +151,7 @@ CLI only records a history hint and power commands are excluded.
    note its card ID `RID`.
 2. Inside that card (or via `CARDDECK_RESUME_DWELL_SEC=2` in an isolated
    `card-run` PTY test), run an interactive TUI (e.g., `vi /etc/motd` or `btop`)
-   for `>= 16 s`, then verify:
+   for `>= 16 s` (or `>= 3 s` with `CARDDECK_RESUME_DWELL_SEC=2`), then verify:
    ```sh
    cat "/var/lib/carddeck/cards/$RID/resume-mode"
    tr '\0' ' ' < "/var/lib/carddeck/cards/$RID/resume-argv"; echo
@@ -178,12 +180,13 @@ CLI only records a history hint and power commands are excluded.
 dictionary entry) survives reboot / rootfs replacement.
 
 **Steps:**
-1. Create a file `/root/data06-editor.txt` with known content and verify
-   existing `~/.local/share/fcitx5/rime/` userdb entries.
+1. Create a file `/root/data06-editor.txt` with known content and touch/append
+   a harmless test marker in `~/.local/share/fcitx5/rime/` (or verify existing
+   `*.userdb` mtime/contents).
 2. Reboot (or run `DATA-01` rootfs update).
 3. Verify `/root/data06-editor.txt` and `~/.local/share/fcitx5/rime/` contents
    match byte-for-byte after reboot.
-4. Remove `/root/data06-editor.txt`.
+4. Remove `/root/data06-editor.txt` and any temporary marker.
 
 **PASS:** Both files survive intact.
 
@@ -192,7 +195,8 @@ dictionary entry) survives reboot / rootfs replacement.
 ## `DATA-07` — Missing `cwd` & Storage Write-Failure Resilience
 
 **Goal:** Verify `card-run` and `card-launcher` handle missing card `cwd`
-directories and partial state gracefully without crashing or wiping the deck.
+directories and unreadable/partial state gracefully without crashing or wiping
+the deck.
 
 **Steps:**
 1. Open a shell card in `/tmp/data07-gone`:
@@ -224,27 +228,29 @@ directories and partial state gracefully without crashing or wiping the deck.
 `singleton=true` cards focus the existing card instead of opening duplicates.
 
 **Steps:**
-1. Open a singleton card twice via `card-launcher --open --singleton btop` and
-   count persisted deck entries matching `singleton == btop` by card ID:
+1. Define one ephemeral card and open the `carddeck-wifi` singleton card twice,
+   counting persisted deck entries matching `singleton == carddeck-wifi` by ID:
    ```sh
-   count_btop() {
+   count_wifi() {
      for id in $(cat /var/lib/carddeck/deck); do
-       [ "$(cat "/var/lib/carddeck/cards/$id/singleton" 2>/dev/null)" = "btop" ] && echo "$id"
+       [ "$(cat "/var/lib/carddeck/cards/$id/singleton" 2>/dev/null)" = "carddeck-wifi" ] && echo "$id"
      done | wc -l
    }
-   card-launcher --open --singleton btop --title CardDeck-btop -- btop
+   carddeck defs define 99-eph --name EphTest --ephemeral -- /bin/bash -l
+   carddeck wifi monitor
    sleep 2
-   COUNT1=$(count_btop)
-   card-launcher --open --singleton btop --title CardDeck-btop -- btop
+   COUNT1=$(count_wifi)
+   carddeck wifi monitor
    sleep 1
-   COUNT2=$(count_btop)
+   COUNT2=$(count_wifi)
    echo "singleton_counts=$COUNT1,$COUNT2"
    ```
    - **Check 1:** `singleton_counts=1,1` (second launch focused the existing
-     `btop` singleton card rather than spawning a duplicate).
-2. Open an ephemeral card via `card-launcher --open --ephemeral --title
+     `CardDeck-WiFi` singleton card rather than spawning a duplicate).
+2. Open the ephemeral card via `card-launcher --open --ephemeral --title
    CardDeck-Eph -- /bin/bash -l`, confirm it is NOT written to
    `/var/lib/carddeck/deck`, restart CardDeck, and confirm `CardDeck-Eph` did
    not return.
+3. Remove temporary def: `carddeck defs remove 99-eph`.
 
 **PASS:** Singleton dedup and ephemeral non-persistence both verified.

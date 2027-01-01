@@ -10,11 +10,11 @@ See [DESIGN.md](DESIGN.md) for detailed architectural decisions and trade-offs.
 
 ## Screenshots
 
-Captured live at native `1024×600` on a **2009 Lemote YeeLoong 8089** (single-core 800 MHz MIPS64 Loongson-2F, 1 GiB RAM, 4 MiB SM712 GPU, Linux `6.18.66` LTS, X.Org 2D EXA):
+Captured live at native `1024×600` on a **2009 Lemote YeeLoong 8089** (single-core 800 MHz MIPS64 Loongson-2F, 1 GiB RAM, 4 MiB SM712 GPU, Linux `6.18.66` LTS, X.Org 2D EXA, RTL8187B Wi-Fi):
 
-| `CardDeck-Launcher` (auto-learned shortcuts & live Open Cards) |
-| --- |
-| ![CardDeck-Launcher on Lemote YeeLoong 8089](docs/images/launcher.png) |
+| `CardDeck-Launcher` (live WiFi widget, auto-learned shortcuts & Open Cards) | `carddeck-wifi` (full-screen RF diagnostics, nearby APs & live charts) |
+| --- | --- |
+| ![CardDeck-Launcher on Lemote YeeLoong 8089](docs/images/launcher.png) | ![CardDeck WiFi Monitor card on Lemote YeeLoong 8089](docs/images/wifi-monitor.png) |
 
 | `carddeck info`, 2-second OSD, and pixel-bitmap CJK (`Terminus` + `GNU Unifont`) | `btop` card (~166 MiB total RAM used across X.Org, Fcitx 5 + Rime, and 5 cards) |
 | --- | --- |
@@ -28,10 +28,13 @@ Captured live at native `1024×600` on a **2009 Lemote YeeLoong 8089** (single-c
 - **True reboot continuity:** Open cards, their exact order, live working directories (`cwd`), and per-card exported environment variables (encrypted on disk) are saved under `/var/lib/carddeck/` and restored automatically after reboot.
 - **Smart TUI auto-resume & history hints:** Long-running interactive TUIs (PTY non-canonical mode, ≥ 15 s dwell) auto-resume after reboot with their exact `argv`, `cwd`, and environment. Shorter TUIs and CLI commands show a top-of-screen notice and are queued in bash history (`Up + Enter` to rerun).
 - **Crash retention:** If a TUI crashes or exits non-zero, its card stays open with full error output (`Enter` restarts in place, `Alt+Q` closes).
+- **Two-tier WiFi — everyday simplicity & technician diagnostics:** Built strictly on mainline Linux APIs (`wpa_supplicant` control socket, `nl80211`/`iw`, `sysfs`, `rfkill`, `getifaddrs`):
+  - **Inline launcher widget & ephemeral pop-up (`[w] WiFi`):** Live signal bars, SSID, and IPv4/IPv6 on `CardDeck-Launcher` (zero polling when hidden) with an on-demand pop-up to scan, connect, add, edit, switch, or forget saved profiles (`/var/lib/carddeck/wpa_supplicant.conf`, `0600`).
+  - **Long-lived WiFi monitor card (`[m] Monitor` / `carddeck-wifi`):** Full-screen responsive troubleshooting card with side-by-side framed panes (`Link & Radio PHY` from 802.11a/b/g through Wi-Fi 7 EHT/MLO up to 320 MHz; `Signal Quality, Error Statistics & Nearby APs` with co-channel count and `[s]` rescan) plus full-width multi-row throughput and auto-scaled signal history charts that keep sampling in the background even while hidden.
 - **Self-adapting launcher (no eternal built-ins):** CardDeck has strictly two kinds of **Card Definitions** under `Launch`:
   - **User-defined (`~/.config/carddeck/cards.d/*.card`):** Created by the user or an AI agent (`carddeck defs define ...`); stay until removed.
   - **Auto-learned (`/var/lib/carddeck/shortcuts/<hash>/`):** Frequently used TUIs (≥ 2 qualifying runs) automatically appear as shortcuts with their saved `cwd`, `argv`, and encrypted environment, and fade out after 30 idle days. Fresh installs pre-learn `Shell` and `btop` once under the exact same lifecycle.
-- **Agent-ready by design:** Ships `/usr/bin/carddeck` (`info`, `cards`, `defs`, `shortcuts`, `im`, `reload`, `docs` — with `--json` output) and a vendor-neutral system skill at `/usr/share/carddeck/skill/SKILL.md` (linked at `~/.agents/skills/carddeck`) so any AI agent running on the machine can inspect the system, analyze usage data, and define cards or customize user dotfiles safely.
+- **Agent-ready by design:** Ships `/usr/bin/carddeck` (`info`, `cards`, `defs`, `shortcuts`, `wifi`, `im`, `reload`, `docs` — with `--json` output) and a vendor-neutral system skill at `/usr/share/carddeck/skill/SKILL.md` (linked at `~/.agents/skills/carddeck`) so any AI agent running on the machine can inspect the system, analyze usage data, and define cards or customize user dotfiles safely.
 - **Crisp multilingual text & Chinese input:** Native 16-pixel bitmap **Terminus** + **GNU Unifont** (with **Noto Sans Mono** fallback) and **Fcitx 5 + Rime** (`pinyin_simp`, toggled via `Ctrl+Space` or `Ctrl+Shift`) work out of the box.
 
 ## Why It Is Needed
@@ -73,6 +76,7 @@ Every image installs `/usr/bin/carddeck` and `/usr/share/carddeck/skill/SKILL.md
 | List / open managed cards | `carddeck cards list` / `carddeck cards open --title Name -- <cmd>` |
 | List / define / remove user Card Definitions | `carddeck defs list [--json]` / `carddeck defs define <id> --name <n> -- <cmd>` / `carddeck defs remove <id>` |
 | Inspect / promote / forget learned shortcuts | `carddeck shortcuts list [--json]` / `carddeck shortcuts promote <id>` / `carddeck shortcuts forget <id>` |
+| Inspect / configure WiFi or open RF monitor | `carddeck wifi status [--json]` / `carddeck wifi connect <ssid> [psk]` / `carddeck wifi monitor` |
 | Check / toggle Fcitx 5 + Rime IME | `carddeck im status` / `carddeck im toggle` (hotkeys: `Ctrl+Space`, `Ctrl+Shift`; `Shift` toggles Chinese/ASCII) |
 | Reload terminal resources or Fontconfig | `carddeck reload terminal` / `carddeck reload fonts` |
 | Safe user config overrides | `~/.bashrc`, `~/.config/carddeck/cards.d/*.card`, `~/.Xresources` (X11), `~/.config/sway/local.conf` (Wayland), `~/.local/share/fcitx5/rime/` |
@@ -106,7 +110,7 @@ make -C buildroot O="$OUT" BR2_EXTERNAL="$PWD" BR2_DL_DIR="$HOME/br2-dl" BR2_CCA
 ### Host-Side Tests & Defconfig Validation
 
 See [TESTING.md](TESTING.md) for the full regression test plan, including
-agent-orchestrated CLI, screenshot-verified graphical, physical-hardware,
+agent-orchestrated CLI, Wi-Fi, screenshot-verified graphical, physical-hardware,
 and upstream bug-fix guard cases.
 
 Run all host unit tests (requires Linux `/proc` for `card-launcher` / `card-run` tests):

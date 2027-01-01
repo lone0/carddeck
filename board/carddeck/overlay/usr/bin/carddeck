@@ -353,6 +353,161 @@ cmd_shortcuts() {
     esac
 }
 
+cmd_wifi() {
+    sub=${1:-status}
+    [ "$#" -gt 0 ] && shift
+    net_sysfs=${CARDDECK_NET_SYSFS:-/sys/class/net}
+    ctrl_dir=${CARDDECK_WPA_CTRL_DIR:-/var/run/wpa_supplicant}
+    wpa_cli_bin=${CARDDECK_WPA_CLI_BIN:-wpa_cli}
+
+    iface=${CARDDECK_WIFI_IFACE:-}
+    if [ -z "$iface" ]; then
+        for d in "$net_sysfs"/*; do
+            [ -d "$d/wireless" ] || [ -e "$d/phy80211" ] || continue
+            iface=$(basename "$d")
+            break
+        done
+    fi
+
+    if [ "$sub" = "monitor" ]; then
+        exec card-launcher --open --singleton carddeck-wifi --title CardDeck-WiFi -- carddeck-wifi
+    fi
+
+    [ -n "$iface" ] || { printf 'No wireless interface detected\n' >&2; exit 1; }
+    wcli() { "$wpa_cli_bin" -p "$ctrl_dir" -i "$iface" "$@"; }
+
+    case "$sub" in
+        status)
+            json=0
+            [ "${1:-}" = "--json" ] && json=1
+            st_out=$(wcli status 2>/dev/null || true)
+            wpa_state=$(printf '%s\n' "$st_out" | awk -F= '$1=="wpa_state"{print $2; exit}')
+            ssid=$(printf '%s\n' "$st_out" | awk -F= '$1=="ssid"{sub(/^[^=]*=/,""); print; exit}')
+            bssid=$(printf '%s\n' "$st_out" | awk -F= '$1=="bssid"{print $2; exit}')
+            freq=$(printf '%s\n' "$st_out" | awk -F= '$1=="freq"{print $2; exit}')
+            key_mgmt=$(printf '%s\n' "$st_out" | awk -F= '$1=="key_mgmt"{print $2; exit}')
+            ipv4=$(ip -4 -o addr show dev "$iface" 2>/dev/null | awk '{sub(/\/.*/,"",$4); print $4; exit}' || true)
+            ipv6=$(ip -6 -o addr show dev "$iface" scope global 2>/dev/null | awk '{sub(/\/.*/,"",$4); print $4; exit}' || true)
+            [ -n "$ipv6" ] || ipv6=$(ip -6 -o addr show dev "$iface" 2>/dev/null | awk '{sub(/\/.*/,"",$4); print $4; exit}' || true)
+            sig=$(wcli signal_poll 2>/dev/null | awk -F= '$1=="RSSI"{print $2; exit}' || true)
+            if [ "$json" -eq 1 ]; then
+                printf '{"iface":"%s","state":"%s","ssid":"%s","bssid":"%s","freq_mhz":%s,"signal_dbm":%s,"key_mgmt":"%s","ipv4":"%s","ipv6":"%s"}\n' \
+                    "$(json_escape "$iface")" "$(json_escape "${wpa_state:-DISCONNECTED}")" \
+                    "$(json_escape "$ssid")" "$(json_escape "$bssid")" \
+                    "${freq:-0}" "${sig:-0}" "$(json_escape "$key_mgmt")" \
+                    "$(json_escape "$ipv4")" "$(json_escape "$ipv6")"
+            else
+                printf 'Interface : %s\nState     : %s\nSSID      : %s\nBSSID     : %s\nFreq      : %s MHz\nSignal    : %s dBm\nSecurity  : %s\nIPv4      : %s\nIPv6      : %s\n' \
+                    "$iface" "${wpa_state:-DISCONNECTED}" "${ssid:---}" "${bssid:---}" \
+                    "${freq:-0}" "${sig:---}" "${key_mgmt:---}" "${ipv4:---}" "${ipv6:---}"
+            fi
+            ;;
+        scan)
+            json=0
+            [ "${1:-}" = "--json" ] && json=1
+            if [ -z "${CARDDECK_WPA_CLI_BIN:-}" ] && command -v carddeck-wifi >/dev/null 2>&1; then
+                carddeck-wifi --scan-wait >/dev/null 2>&1 || true
+            else
+                wcli scan >/dev/null 2>&1 || true
+            fi
+            raw=$(wcli scan_results 2>/dev/null | tail -n +2)
+            if [ "$json" -eq 1 ]; then
+                printf '['
+                first=1
+                printf '%s\n' "$raw" | while IFS="$(printf '\t')" read -r bssid freq sig flags ssid; do
+                    [ -n "$ssid" ] || continue
+                    [ "$first" -eq 1 ] || printf ','
+                    first=0
+                    printf '{"bssid":"%s","freq_mhz":%s,"signal_dbm":%s,"flags":"%s","ssid":"%s"}' \
+                        "$(json_escape "$bssid")" "${freq:-0}" "${sig:-0}" \
+                        "$(json_escape "$flags")" "$(json_escape "$ssid")"
+                done
+                printf ']\n'
+            else
+                printf '%s\n' "$raw"
+            fi
+            ;;
+        saved)
+            json=0
+            [ "${1:-}" = "--json" ] && json=1
+            raw=$(wcli list_networks 2>/dev/null | tail -n +2)
+            if [ "$json" -eq 1 ]; then
+                printf '['
+                first=1
+                printf '%s\n' "$raw" | while IFS="$(printf '\t')" read -r nid ssid bssid flags; do
+                    [ -n "$nid" ] || continue
+                    [ "$first" -eq 1 ] || printf ','
+                    first=0
+                    printf '{"id":%s,"ssid":"%s","bssid":"%s","flags":"%s"}' \
+                        "$nid" "$(json_escape "$ssid")" "$(json_escape "$bssid")" "$(json_escape "$flags")"
+                done
+                printf ']\n'
+            else
+                printf '%s\n' "$raw"
+            fi
+            ;;
+        connect)
+            ssid=${1:-}
+            psk=${2:-}
+            [ -n "$ssid" ] || { printf 'Usage: carddeck wifi connect <ssid> [passphrase]\n' >&2; exit 2; }
+            nid=$(wcli list_networks 2>/dev/null | tail -n +2 | awk -F'\t' -v s="$ssid" '$2==s{print $1; exit}')
+            if [ -z "$nid" ]; then
+                nid=$(wcli add_network)
+                wcli set_network "$nid" ssid "\"$ssid\"" >/dev/null
+            fi
+            if [ -n "$psk" ]; then
+                wcli set_network "$nid" key_mgmt WPA-PSK >/dev/null 2>&1 || true
+                wcli set_network "$nid" psk "\"$psk\"" >/dev/null
+            else
+                wcli set_network "$nid" key_mgmt NONE >/dev/null
+            fi
+            wcli set_network "$nid" scan_ssid 1 >/dev/null
+            wcli enable_network "$nid" >/dev/null
+            wcli select_network "$nid" >/dev/null
+            wcli save_config >/dev/null
+            printf 'Connecting to %s (profile %s)\n' "$ssid" "$nid"
+            ;;
+        edit)
+            nid=${1:-}
+            [ -n "$nid" ] || { printf 'Usage: carddeck wifi edit <id> [--ssid <ssid>] [--psk <psk|->] [--priority <n>]\n' >&2; exit 2; }
+            shift
+            while [ "$#" -gt 0 ]; do
+                case "$1" in
+                    --ssid) wcli set_network "$nid" ssid "\"${2:?}\"" >/dev/null; shift 2 ;;
+                    --psk)
+                        if [ "${2:?}" = "-" ]; then
+                            wcli set_network "$nid" key_mgmt NONE >/dev/null
+                        else
+                            wcli set_network "$nid" key_mgmt WPA-PSK >/dev/null 2>&1 || true
+                            wcli set_network "$nid" psk "\"$2\"" >/dev/null
+                        fi
+                        shift 2
+                        ;;
+                    --priority) wcli set_network "$nid" priority "${2:?}" >/dev/null; shift 2 ;;
+                    *) shift ;;
+                esac
+            done
+            wcli save_config >/dev/null
+            printf 'Updated WiFi profile %s\n' "$nid"
+            ;;
+        forget)
+            nid=${1:-}
+            [ -n "$nid" ] || { printf 'Usage: carddeck wifi forget <id>\n' >&2; exit 2; }
+            wcli remove_network "$nid" >/dev/null
+            wcli save_config >/dev/null
+            printf 'Forgot WiFi profile %s\n' "$nid"
+            ;;
+        disconnect)
+            wcli disconnect >/dev/null
+            printf 'Disconnected %s\n' "$iface"
+            ;;
+        *)
+            printf 'Usage: carddeck wifi [status [--json] | scan [--json] | saved [--json] | connect <ssid> [psk] | edit <id> ... | forget <id> | disconnect | monitor]\n' >&2
+            exit 2
+            ;;
+    esac
+}
+
 cmd_im() {
     sub=${1:-status}
     export DBUS_SESSION_BUS_ADDRESS=${DBUS_SESSION_BUS_ADDRESS:-unix:path=/run/user/0/bus}
@@ -411,6 +566,8 @@ Usage:
                                   List, define, or hide Card Definitions (.card)
   carddeck shortcuts [list|promote|forget]
                                   Inspect, promote, or forget auto-learned TUI shortcuts
+  carddeck wifi [status|scan|saved|connect|edit|forget|disconnect|monitor]
+                                  Manage WiFi profiles or open the live WiFi monitor card
   carddeck im [status|toggle|on|off]
                                   Inspect or toggle Fcitx 5 + Rime input method
   carddeck reload [terminal|fonts]
@@ -424,6 +581,7 @@ case "${1:-help}" in
     cards)     shift; cmd_cards "$@" ;;
     defs)      shift; cmd_defs "$@" ;;
     shortcuts) shift; cmd_shortcuts "$@" ;;
+    wifi)      shift; cmd_wifi "$@" ;;
     im)        shift; cmd_im "$@" ;;
     reload)    shift; cmd_reload "$@" ;;
     docs)      cmd_docs ;;

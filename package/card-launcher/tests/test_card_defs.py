@@ -70,7 +70,10 @@ class CardDefsAndLearnedShortcutsTests(unittest.TestCase):
         cls.card_run = Path(cls.tempdir.name) / "card-run"
         subprocess.run(
             ["cc", "-std=c11", "-Wall", "-Wextra", "-Werror",
-             str(PACKAGE / "src/card-launcher.c"), "-o", str(cls.launcher)],
+             str(PACKAGE / "src/card-launcher.c"),
+             str(PACKAGE / "src/wifi_ctl.c"),
+             str(PACKAGE / "src/wifi_popup.c"),
+             "-o", str(cls.launcher)],
             check=True,
         )
         subprocess.run(

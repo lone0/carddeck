@@ -1,7 +1,7 @@
-# 06 — Interactive Human-Guided Physical Hardware Script (`PHYS-01` .. `PHYS-05`)
+# 06 — Interactive Human-Guided Physical Hardware Script (`PHYS-01` .. `PHYS-06`)
 
 **How to use this script (instructions for the AI Agent):**
-These 5 cases test **physical-world interactions** that cannot be performed
+These 6 cases test **physical-world interactions** that cannot be performed
 purely over SSH. Run them **one step at a time** interactively with the human
 operator sitting in front of the real physical machine (e.g., Lemote YeeLoong
 8089):
@@ -56,16 +56,16 @@ operator sitting in front of the real physical machine (e.g., Lemote YeeLoong
 ## `PHYS-02` — Physical LCD Panel Quality, Scanout & Backlight (`TARGET-03`, `UPSTREAM-05`)
 
 1. **Agent Setup (SSH):**
-   Open `btop` (rich borders, colors, graphs) and focus it so the human has a
-   full-screen high-contrast UI on the LCD panel:
+   Open `CardDeck-WiFi` (rich borders, colors, graphs) and focus it so the
+   human has a full-screen high-contrast UI on the LCD panel:
    ```sh
-   XDG_RUNTIME_DIR=/run/user/0 DISPLAY=:0.0 card-launcher --open --singleton btop --title CardDeck-btop -- btop
+   XDG_RUNTIME_DIR=/run/user/0 DISPLAY=:0.0 carddeck wifi monitor
    sleep 2
    ls -la /sys/class/backlight/* 2>/dev/null || true
    ```
 2. **Prompt to Human:**
    > **Physical Action (`PHYS-02`):** Please look directly at the laptop's
-   > **physical LCD screen** (showing `btop`):
+   > **physical LCD screen** (showing `CARD-DECK: WIFI MONITOR`):
    > 1. Is the image razor-sharp edge-to-edge with no flicker, scanline tearing,
    >    color inversion, or dead/clipped right border?
    > 2. Press the laptop's **physical brightness down / up keys** (on YeeLoong:
@@ -74,7 +74,8 @@ operator sitting in front of the real physical machine (e.g., Lemote YeeLoong
    >
    > Tell me what you observe.
 3. **Agent Verification (SSH):**
-   Verify zero new `Xorg` errors in `/tmp/Xorg.0.0.log` / `dmesg`.
+   Read `/sys/class/backlight/*/actual_brightness` (if exposed) and
+   verify zero new `Xorg` errors in `/tmp/Xorg.0.0.log` / `dmesg`.
    **PASS:** Human confirms clean physical display scanout and working
    backlight control with zero Xorg/kernel errors.
 
@@ -169,3 +170,49 @@ YeeLoong 8089:
 
 **PASS:** Fallback entry verified, human confirmed physical recovery readiness,
 and post-reboot SSH succeeded (or fallback cleanly recovered).
+
+---
+
+## `PHYS-06` — Physical Wi-Fi Hardware RFKill Switch (`WIFI-05`, `TARGET-03`)
+
+**Prerequisites:** SSH connected over **wired Ethernet** (`enp0s7`) if you want
+continuous SSH while toggling Wi-Fi off! (If SSH is over Wi-Fi, warn the human
+that SSH will disconnect briefly until they switch Wi-Fi back ON.)
+
+1. **Agent Setup (SSH):**
+   Focus Slot `0` (`CardDeck-Launcher`) so the live `Network` row is visible
+   on the laptop screen:
+   ```sh
+   DISPLAY=:0.0 ratpoison -c "select 0" 2>/dev/null || carddeck-wm focus-launcher
+   rfkill list
+   ```
+2. **Prompt to Human (Step A — Turn Radio OFF):**
+   > **Physical Action (`PHYS-06A`):** Please look at the laptop screen
+   > (`CardDeck-Launcher`). Now flip the **physical wireless hardware switch**
+   > (on YeeLoong 8089: press **`Fn + F5`** or toggle the hardware Wi-Fi
+   > switch) to turn Wi-Fi **OFF**.
+   >
+   > Wait ~5 seconds (RTL8187's kernel GPIO switch polls every 5 s) and tell me:
+   > 1. Did the wireless LED on the laptop turn OFF?
+   > 2. Did the `Network :` line on screen change to red **`WiFi off (hardware rfkill)`** automatically without pressing any key?
+3. **Agent Verification (Step A — SSH, if wired SSH is connected):**
+   ```sh
+   rfkill list
+   grep . /sys/class/rfkill/rfkill*/hard 2>/dev/null
+   dmesg | tail -n 5
+   ```
+   Capture `phys06-rfkill-off.png` (Primitive A) and verify red
+   `WiFi off (hardware rfkill)` appears on Row 10.
+4. **Prompt to Human (Step B — Turn Radio ON):**
+   > **Physical Action (`PHYS-06B`):** Now toggle the **physical wireless
+   > hardware switch** back **ON** (`Fn + F5`). Wait ~10 seconds and tell me:
+   > 1. Did the wireless LED turn back ON?
+   > 2. Did the `Network :` line automatically recover to green signal bars
+   >    (`▂▄▆█ <SSID>`) and restore both IPv4 and IPv6 on `Address :`?
+5. **Agent Verification (Step B — SSH):**
+   ```sh
+   rfkill list
+   XDG_RUNTIME_DIR=/run/user/0 carddeck wifi status --json
+   ```
+   **PASS:** Hardware rfkill `Hard blocked: yes` → `no` observed in both kernel
+   telemetry and live launcher screen, and Wi-Fi auto-reconnected cleanly.

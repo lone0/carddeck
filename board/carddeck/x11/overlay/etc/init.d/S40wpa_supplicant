@@ -1,0 +1,81 @@
+#!/bin/sh
+# CardDeck managed wpa_supplicant service (auto-detects wireless adapters;
+# persists profiles under /var/lib/carddeck/wpa_supplicant.conf).
+PIDFILE=${CARDDECK_WPA_PIDFILE:-/var/run/carddeck-wpa.pid}
+STATE_DIR=${CARDDECK_STATE_DIR:-/var/lib/carddeck}
+CONF="$STATE_DIR/wpa_supplicant.conf"
+LEGACY_CONF=${CARDDECK_LEGACY_WPA_CONF:-/etc/wpa_supplicant.conf}
+CTRL_DIR=${CARDDECK_WPA_CTRL_DIR:-/var/run/wpa_supplicant}
+NET_SYSFS=${CARDDECK_NET_SYSFS:-/sys/class/net}
+
+find_wifi_iface() {
+    for d in "$NET_SYSFS"/*; do
+        [ -d "$d/wireless" ] || [ -e "$d/phy80211" ] || continue
+        basename "$d"
+        return 0
+    done
+    return 1
+}
+
+ensure_conf() {
+    mkdir -p "$STATE_DIR" "$CTRL_DIR"
+    chmod 0700 "$STATE_DIR" 2>/dev/null || true
+    if [ ! -f "$CONF" ]; then
+        if [ -r "$LEGACY_CONF" ]; then
+            cp "$LEGACY_CONF" "$CONF"
+        else
+            : > "$CONF"
+        fi
+    fi
+    if ! grep -q '^[[:space:]]*ctrl_interface=' "$CONF" 2>/dev/null; then
+        tmp="$CONF.tmp.$$"
+        {
+            printf 'ctrl_interface=%s\n' "$CTRL_DIR"
+            printf 'update_config=1\n'
+            cat "$CONF"
+        } > "$tmp"
+        mv "$tmp" "$CONF"
+    elif ! grep -q '^[[:space:]]*update_config=' "$CONF" 2>/dev/null; then
+        tmp="$CONF.tmp.$$"
+        {
+            printf 'update_config=1\n'
+            cat "$CONF"
+        } > "$tmp"
+        mv "$tmp" "$CONF"
+    fi
+    chmod 0600 "$CONF"
+}
+
+case "$1" in
+  start)
+    WPA_BIN=${CARDDECK_WPA_BIN:-}
+    if [ -z "$WPA_BIN" ]; then
+        [ -x /usr/sbin/wpa_supplicant ] || [ -x /sbin/wpa_supplicant ] || exit 0
+        WPA_BIN=$(command -v wpa_supplicant || true)
+    fi
+    [ -x "$WPA_BIN" ] || exit 0
+    IFACE=$(find_wifi_iface || true)
+    [ -n "$IFACE" ] || exit 0
+    printf "Starting wpa_supplicant (%s): " "$IFACE"
+    ensure_conf
+    ip link set "$IFACE" up 2>/dev/null || true
+    if "$WPA_BIN" -B -P "$PIDFILE" -i "$IFACE" -D nl80211,wext -c "$CONF" 2>/dev/null; then
+        echo "OK"
+    else
+        echo "FAIL"
+    fi
+    ;;
+  stop)
+    if [ -f "$PIDFILE" ]; then
+        printf "Stopping wpa_supplicant: "
+        start-stop-daemon -K -q -p "$PIDFILE" 2>/dev/null || kill "$(cat "$PIDFILE")" 2>/dev/null || true
+        rm -f "$PIDFILE"
+        echo "OK"
+    fi
+    ;;
+  restart)
+    $0 stop
+    sleep 1
+    $0 start
+    ;;
+esac

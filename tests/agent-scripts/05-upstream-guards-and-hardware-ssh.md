@@ -6,8 +6,8 @@ validation (`TARGET-01` .. `TARGET-03`).
 
 **Prerequisites:** Complete `00-setup-and-primitives.md`. All commands below run
 over SSH on the real physical machine (primarily **Lemote YeeLoong 8089**,
-Loongson-2F + CS5536 + SM712, except `TARGET-01` which runs on the Buildroot
-build host).
+Loongson-2F + CS5536 + SM712 + RTL8187B, except `TARGET-01` which runs on the
+Buildroot build host).
 
 ---
 
@@ -51,6 +51,7 @@ cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_driver
 cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_available_frequencies
 cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor
 IDLE_F=$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq)
+# Brief 2-second CPU burst to force frequency ramp-up
 awk 'BEGIN{for(i=0;i<1500000;i++) x+=i}' &
 BURST_PID=$!
 sleep 0.6
@@ -79,6 +80,11 @@ IRQ routes (USB, audio, IDE, EC).
 **Steps (on YeeLoong 8089 over SSH):**
 ```sh
 cat /sys/devices/system/clocksource/clocksource0/current_clocksource
+# Measure 10-second guest sleep against host wall clock while triggering DVFS
+T_HOST_0=$(date +%s)  # Record on host BEFORE ssh sleep 10
+```
+Run on YeeLoong:
+```sh
 T0=$(date +%s)
 (awk 'BEGIN{for(i=0;i<800000;i++) x+=i}' >/dev/null 2>&1) &
 sleep 10
@@ -106,6 +112,7 @@ Disabling IRQ #14`).
 ```sh
 dmesg | grep -iE 'nobody cared|Disabling IRQ|irq 14|ata1'
 grep -w '14:' /proc/interrupts
+# 16 MiB disk write + sync + read-back SHA-256 verification
 dd if=/dev/urandom of=/tmp/ide-stress.bin bs=1M count=16 2>/dev/null
 SHA1=$(sha256sum /tmp/ide-stress.bin | awk '{print $1}')
 sync
@@ -214,8 +221,9 @@ Run over SSH on YeeLoong 8089:
 ```sh
 echo "=== Memory ==="; free -m
 echo "=== Disk ==="; df -h /
-echo "=== Wired NIC ==="; ip -o link show | grep enp
+echo "=== Wi-Fi ==="; ip -o link show | grep wlp; rfkill list
 echo "=== Audio ==="; cat /proc/asound/cards 2>/dev/null || true; aplay -l 2>/dev/null || true
+echo "=== Battery/AC ==="; for p in /sys/class/power_supply/*; do echo "--- $p ---"; grep . "$p"/* 2>/dev/null || true; done
 echo "=== Idle CPU (5s) ==="
 read -r _ u1 n1 s1 i1 w1 q1 sq1 _ < /proc/stat
 sleep 5
@@ -227,11 +235,12 @@ echo "busy_pct=$(( busy * 100 / (tot > 0 ? tot : 1) ))%"
 
 **PASS criteria:**
 1. RAM detected (`~1004 MiB` total), rootfs healthy with free space.
-2. Wired Ethernet (`enp0s7`) present and link up.
+2. `wlp0s14f5u4` (RTL8187B) present and unblocked.
 3. ALSA sound card detected (`CS5535 Audio` / equivalent) with zero kernel errors.
-4. Settled idle CPU (`busy_pct`) is `< 3%` (with CardDeck running and launcher
+4. Power-supply sysfs reports valid AC/battery telemetry (if battery installed).
+5. Settled idle CPU (`busy_pct`) is `< 3%` (with CardDeck running and launcher
    unfocused).
 
-*(For the physical human-in-the-loop half of `TARGET-03` — physical keyboard,
-LCD panel eye check, audible speaker/headphone check, and AC unplug — proceed
-to `06-physical-human-guided.md`.)*
+*(For the physical human-in-the-loop half of `TARGET-03` — hardware rfkill
+switch, physical keyboard, LCD panel eye check, audible speaker/headphone check,
+and AC unplug — proceed to `06-physical-human-guided.md`.)*

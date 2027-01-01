@@ -14,6 +14,7 @@ endef
 define CARD_LAUNCHER_INSTALL_TARGET_CMDS
 	$(INSTALL) -D -m 0755 $(@D)/card-launcher $(TARGET_DIR)/usr/bin/card-launcher
 	$(INSTALL) -D -m 0755 $(@D)/card-run $(TARGET_DIR)/usr/bin/card-run
+	$(INSTALL) -D -m 0755 $(@D)/carddeck-wifi $(TARGET_DIR)/usr/bin/carddeck-wifi
 endef
 
 $(eval $(generic-package))

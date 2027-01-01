@@ -22,11 +22,14 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "wifi_popup.h"
+
 #ifndef PATH_MAX
 #define PATH_MAX 4096
 #endif
 
-#define LAUNCH_HEADER_ROW 17
+#define NETWORK_STATUS_ROW 10
+#define LAUNCH_HEADER_ROW 18
 #define CARD_LIST_MAX_VISIBLE 9
 #define MAX_MANAGED_CARDS 128
 #define MAX_CARD_DEFS 32
@@ -643,6 +646,14 @@ struct deck_manager {
 	int display_slots[CARD_LIST_MAX_VISIBLE];
 	size_t display_count;
 	int open_list_first_row;
+	int wifi_col_start;
+	int wifi_col_end;
+	int mon_col_start;
+	int mon_col_end;
+	struct wifi_popup wifi_popup;
+	char hardware[192];
+	bool interactive;
+	bool dashboard_dirty;
 	bool focused;
 	bool defs_dirty;
 	bool slots_dirty;
@@ -1127,7 +1138,7 @@ enum input_action {
 };
 
 static enum input_action parse_input_action(struct input_parser *parser,
-		unsigned char c, int *arg_out)
+		unsigned char c, int *arg_out, int *col_out)
 {
 	switch (parser->state) {
 	case 0:
@@ -1178,6 +1189,8 @@ static enum input_action parse_input_action(struct input_parser *parser,
 				return INPUT_NONE;
 			if (column >= 3) {
 				*arg_out = (int)row;
+				if (col_out)
+					*col_out = (int)column;
 				return INPUT_CLICK_SCREEN_ROW;
 			}
 			return INPUT_NONE;
@@ -1550,6 +1563,8 @@ static void reload_card_defs(struct deck_manager *deck)
 
 	deck->def_count = 0;
 	bool used_keys[26] = {false};
+	used_keys['w' - 'a'] = true; /* reserved for inline WiFi profile pop-up */
+	used_keys['m' - 'a'] = true; /* reserved for long-lived WiFi monitor card */
 	for (size_t i = 0; i < raw_count && deck->def_count < MAX_CARD_DEFS; i++) {
 		if (raw[i].hidden)
 			continue;
@@ -1868,8 +1883,47 @@ static void launch_card_def(struct deck_manager *deck, size_t idx)
 	}
 }
 
+static void draw_dashboard_chrome(const struct deck_manager *deck)
+{
+	printf("\033[H\033[2J\033[?25l%s"
+		"\033[1;36mCARD-DECK: LAUNCHER\033[0m\n\n"
+		"\033[1;33mSystem\033[0m\n"
+		"  Hardware : %s\n"
+		"  Uptime   :\n  Load avg :\n  CPU      :\n  Memory   :\n  Time     :\n"
+		"  Network  :\n  Address  :\n\n"
+		"\033[1;32mKeys\033[0m\n"
+		"  F9 / F8 / Alt+Tab   switch cards (Alt+Shift+Tab back)\n"
+		"  Alt+Enter / Alt+Q   open shell card / close card\n"
+		"  w / m               WiFi profiles / WiFi live monitor\n",
+		deck->interactive ? "\033[?1000h\033[?1006h\033[?1004h" : "",
+		deck->hardware);
+}
+
+static void open_wifi_monitor(struct deck_manager *deck)
+{
+	const char *bin = getenv("CARDDECK_WIFI_BIN");
+	char *const wifi_argv[] = {(char *)((bin && *bin) ? bin : "carddeck-wifi")};
+
+	if (deck_open_card(deck, "carddeck-wifi", "CardDeck-WiFi", NULL,
+			wifi_argv, 1, true, NULL)) {
+		deck->slots_dirty = true;
+		deck->cards_dirty = true;
+		if (deck->focused && !deck->wifi_popup.open)
+			render_open_cards(deck);
+	}
+}
+
 static void handle_key_action(struct deck_manager *deck, int key)
 {
+	if (key == 'w') {
+		wifi_popup_open(&deck->wifi_popup);
+		wifi_popup_render(&deck->wifi_popup);
+		return;
+	}
+	if (key == 'm') {
+		open_wifi_monitor(deck);
+		return;
+	}
 	for (size_t i = 0; i < deck->def_count; i++) {
 		if (deck->defs[i].hotkey == (char)key) {
 			launch_card_def(deck, i);
@@ -1878,8 +1932,22 @@ static void handle_key_action(struct deck_manager *deck, int key)
 	}
 }
 
-static void handle_click_row(struct deck_manager *deck, int screen_row)
+static void handle_click_row(struct deck_manager *deck, int screen_row, int screen_col)
 {
+	if (screen_row == NETWORK_STATUS_ROW) {
+		if (deck->mon_col_start > 0 && screen_col >= deck->mon_col_start &&
+				screen_col <= deck->mon_col_end) {
+			open_wifi_monitor(deck);
+			return;
+		}
+		if (deck->wifi_col_start > 0 && screen_col >= deck->wifi_col_start &&
+				screen_col <= deck->wifi_col_end) {
+			wifi_popup_open(&deck->wifi_popup);
+			wifi_popup_render(&deck->wifi_popup);
+			return;
+		}
+		return;
+	}
 	for (size_t i = 0; i < deck->def_count; i++) {
 		if (deck->defs[i].row == screen_row) {
 			launch_card_def(deck, i);
@@ -1895,7 +1963,7 @@ static void handle_click_row(struct deck_manager *deck, int screen_row)
 }
 
 static void wait_for_events(bool interactive, struct input_parser *parser,
-		int ipc_fd, struct deck_manager *deck)
+		int ipc_fd, int rfkill_fd, int netlink_fd, struct deck_manager *deck)
 {
 	struct timespec start, now;
 
@@ -1903,9 +1971,9 @@ static void wait_for_events(bool interactive, struct input_parser *parser,
 		return;
 
 	while (running) {
-		struct pollfd fds[3];
+		struct pollfd fds[6];
 		nfds_t nfds = 0;
-		int idx_sig = -1, idx_ipc = -1, idx_in = -1;
+		int idx_sig = -1, idx_ipc = -1, idx_in = -1, idx_rfk = -1, idx_nl = -1, idx_wpa = -1;
 		int timeout;
 		size_t prev_count = deck->count;
 
@@ -1915,7 +1983,8 @@ static void wait_for_events(bool interactive, struct input_parser *parser,
 			deck->slots_dirty = true;
 			deck->cards_dirty = true;
 		}
-		if (deck->focused && (deck->defs_dirty || deck->slots_dirty || deck->cards_dirty))
+		if (deck->focused && !deck->wifi_popup.open &&
+				(deck->defs_dirty || deck->slots_dirty || deck->cards_dirty))
 			render_open_cards(deck);
 		if (!running)
 			return;
@@ -1956,6 +2025,27 @@ static void wait_for_events(bool interactive, struct input_parser *parser,
 			fds[nfds].revents = 0;
 			nfds++;
 		}
+		if (rfkill_fd >= 0) {
+			idx_rfk = (int)nfds;
+			fds[nfds].fd = rfkill_fd;
+			fds[nfds].events = POLLIN;
+			fds[nfds].revents = 0;
+			nfds++;
+		}
+		if (netlink_fd >= 0) {
+			idx_nl = (int)nfds;
+			fds[nfds].fd = netlink_fd;
+			fds[nfds].events = POLLIN;
+			fds[nfds].revents = 0;
+			nfds++;
+		}
+		if (deck->wifi_popup.open && deck->wifi_popup.wpa_mon.fd >= 0) {
+			idx_wpa = (int)nfds;
+			fds[nfds].fd = deck->wifi_popup.wpa_mon.fd;
+			fds[nfds].events = POLLIN;
+			fds[nfds].revents = 0;
+			nfds++;
+		}
 
 		int result = poll(nfds ? fds : NULL, nfds, timeout);
 		if (result < 0) {
@@ -1967,6 +2057,30 @@ static void wait_for_events(bool interactive, struct input_parser *parser,
 			reap_children(deck);
 		if (idx_ipc >= 0 && (fds[idx_ipc].revents & POLLIN))
 			handle_ipc_clients(ipc_fd, deck);
+		if (idx_wpa >= 0 && (fds[idx_wpa].revents & POLLIN))
+			wifi_popup_handle_wpa_event(&deck->wifi_popup);
+		bool net_event = false;
+		if (idx_rfk >= 0 && (fds[idx_rfk].revents & POLLIN)) {
+			if (wifi_drain_rfkill_fd(rfkill_fd))
+				net_event = true;
+		}
+		if (idx_nl >= 0 && (fds[idx_nl].revents & POLLIN)) {
+			if (wifi_drain_netlink_fd(netlink_fd))
+				net_event = true;
+		}
+		if (net_event && deck->focused) {
+			if (deck->wifi_popup.open) {
+				if (deck->wifi_popup.prompt == WIFI_PROMPT_NONE) {
+					wifi_popup_refresh(&deck->wifi_popup);
+					wifi_popup_render(&deck->wifi_popup);
+				}
+			} else {
+				wifi_render_status_line(NETWORK_STATUS_ROW,
+					&deck->wifi_col_start, &deck->wifi_col_end,
+					&deck->mon_col_start, &deck->mon_col_end);
+				fflush(stdout);
+			}
+		}
 		if (idx_in >= 0) {
 			if (fds[idx_in].revents & POLLIN) {
 				unsigned char input[128];
@@ -1975,14 +2089,35 @@ static void wait_for_events(bool interactive, struct input_parser *parser,
 
 				if (count <= 0)
 					return;
+				bool redraw_dashboard = false;
 				for (ssize_t i = 0; i < count; i++) {
-					int arg = 0;
+					if (deck->wifi_popup.open) {
+						bool fc = false, nf = deck->focused;
+						enum wifi_popup_result res = wifi_popup_handle_byte(
+							&deck->wifi_popup, input[i], &fc, &nf);
+						if (fc) {
+							deck->focused = nf;
+							if (nf)
+								gained_focus = true;
+						}
+						if (res == WIFI_POPUP_CLOSED || res == WIFI_POPUP_OPEN_MONITOR) {
+							deck->dashboard_dirty = true;
+							deck->defs_dirty = true;
+							deck->slots_dirty = true;
+							deck->cards_dirty = true;
+							redraw_dashboard = true;
+							if (res == WIFI_POPUP_OPEN_MONITOR)
+								open_wifi_monitor(deck);
+						}
+						continue;
+					}
+					int arg = 0, col = 0;
 					enum input_action act =
-						parse_input_action(parser, input[i], &arg);
+						parse_input_action(parser, input[i], &arg, &col);
 					if (act == INPUT_KEY)
 						handle_key_action(deck, arg);
 					else if (act == INPUT_CLICK_SCREEN_ROW)
-						handle_click_row(deck, arg);
+						handle_click_row(deck, arg, col);
 					else if (act == INPUT_PRESS_SLOT)
 						focus_card_by_slot(deck, arg);
 					else if (act == INPUT_FOCUS_IN) {
@@ -1996,7 +2131,15 @@ static void wait_for_events(bool interactive, struct input_parser *parser,
 						gained_focus = false;
 					}
 				}
-				if (gained_focus)
+				if (deck->wifi_popup.open &&
+						wifi_popup_flush_escape(&deck->wifi_popup) == WIFI_POPUP_CLOSED) {
+					deck->dashboard_dirty = true;
+					deck->defs_dirty = true;
+					deck->slots_dirty = true;
+					deck->cards_dirty = true;
+					redraw_dashboard = true;
+				}
+				if (gained_focus || redraw_dashboard)
 					return;
 			}
 			if (fds[idx_in].revents & (POLLERR | POLLHUP | POLLNVAL))
@@ -2018,6 +2161,8 @@ int main(int argc, char **argv)
 	char hardware[192];
 	char sock_path[PATH_MAX];
 	int ipc_fd = -1;
+	int rfkill_fd = -1;
+	int netlink_fd = -1;
 
 	if (argc >= 2 && strcmp(argv[1], "--open") == 0)
 		return run_client_open(argc, argv);
@@ -2043,6 +2188,10 @@ int main(int argc, char **argv)
 
 	get_socket_path(sock_path, sizeof(sock_path));
 	ipc_fd = setup_ipc_socket(sock_path);
+	struct stat sock_st;
+	bool have_sock_st = (ipc_fd >= 0 && lstat(sock_path, &sock_st) == 0);
+	rfkill_fd = wifi_open_rfkill_fd();
+	netlink_fd = wifi_open_netlink_fd();
 
 	if (isatty(STDIN_FILENO) && tcgetattr(STDIN_FILENO, &original) == 0) {
 		input_mode = original;
@@ -2053,62 +2202,69 @@ int main(int argc, char **argv)
 	}
 
 	deck.focused = true;
+	deck.interactive = interactive;
+	deck.dashboard_dirty = false;
 	deck.defs_dirty = true;
 	deck.slots_dirty = true;
 	deck.cards_dirty = true;
+	wifi_wpa_monitor_init(&deck.wifi_popup.wpa_mon);
 
 	get_hardware(hardware, sizeof(hardware));
-
-	printf("\033[H\033[2J\033[?25l%s"
-		"\033[1;36mCARD-DECK: LAUNCHER\033[0m\n\n"
-		"\033[1;33mSystem\033[0m\n"
-		"  Hardware : %s\n"
-		"  Uptime   :\n  Load avg :\n  CPU      :\n  Memory   :\n  Time     :\n\n"
-		"\033[1;32mKeys\033[0m\n"
-		"  F9 / F8       switch cards forward / backward\n"
-		"  Alt+Tab       switch cards (Alt+Shift+Tab back)\n"
-		"  Alt+Enter     open another shell card\n"
-		"  Alt+Q         close the focused card\n",
-		interactive ? "\033[?1000h\033[?1006h\033[?1004h" : "", hardware);
+	snprintf(deck.hardware, sizeof(deck.hardware), "%s", hardware);
+	draw_dashboard_chrome(&deck);
 
 	while (running) {
 		if (deck.focused) {
-			char uptime[64], load[128], cpu[32] = "--", memory[128] = "--", date[128];
-			struct cpu_times current;
-			struct memory_info memory_info;
-			double percent;
-			FILE *file = fopen("/proc/stat", "r");
-
-			if (file) {
-				bool valid = read_cpu_times(file, &current);
-				fclose(file);
-				if (valid) {
-					if (have_previous && cpu_usage(&previous, &current, &percent))
-						snprintf(cpu, sizeof(cpu), "%.1f%%", percent);
-					previous = current;
-					have_previous = true;
+			if (deck.wifi_popup.open) {
+				if (deck.wifi_popup.prompt == WIFI_PROMPT_NONE) {
+					wifi_popup_refresh(&deck.wifi_popup);
+					wifi_popup_render(&deck.wifi_popup);
 				}
+			} else {
+				char uptime[64], load[128], cpu[32] = "--", memory[128] = "--", date[128];
+				struct cpu_times current;
+				struct memory_info memory_info;
+				double percent;
+				FILE *file = fopen("/proc/stat", "r");
+
+				if (deck.dashboard_dirty) {
+					deck.dashboard_dirty = false;
+					draw_dashboard_chrome(&deck);
+				}
+				if (file) {
+					bool valid = read_cpu_times(file, &current);
+					fclose(file);
+					if (valid) {
+						if (have_previous && cpu_usage(&previous, &current, &percent))
+							snprintf(cpu, sizeof(cpu), "%.1f%%", percent);
+						previous = current;
+						have_previous = true;
+					}
+				}
+				file = fopen("/proc/meminfo", "r");
+				if (file) {
+					if (memory_usage(file, &memory_info))
+						snprintf(memory, sizeof(memory),
+								"%.1f%% used | %.1f / %.1f MiB free"
+								" (%.1f MiB available)",
+								memory_info.used_percent,
+								(double)memory_info.free / 1024.0,
+								(double)memory_info.total / 1024.0,
+								(double)memory_info.available / 1024.0);
+					fclose(file);
+				}
+				get_uptime(uptime, sizeof(uptime));
+				get_load(load, sizeof(load));
+				get_time(date, sizeof(date));
+				printf("\033[5;14H%s\033[K\033[6;14H%s\033[K"
+					"\033[7;14H%s\033[K\033[8;14H%s\033[K\033[9;14H%s\033[K",
+					uptime, load, cpu, memory, date);
+				wifi_render_status_line(NETWORK_STATUS_ROW,
+					&deck.wifi_col_start, &deck.wifi_col_end,
+					&deck.mon_col_start, &deck.mon_col_end);
+				if (fflush(stdout) != 0)
+					break;
 			}
-			file = fopen("/proc/meminfo", "r");
-			if (file) {
-				if (memory_usage(file, &memory_info))
-					snprintf(memory, sizeof(memory),
-							"%.1f%% used | %.1f / %.1f MiB free"
-							" (%.1f MiB available)",
-							memory_info.used_percent,
-							(double)memory_info.free / 1024.0,
-							(double)memory_info.total / 1024.0,
-							(double)memory_info.available / 1024.0);
-				fclose(file);
-			}
-			get_uptime(uptime, sizeof(uptime));
-			get_load(load, sizeof(load));
-			get_time(date, sizeof(date));
-			printf("\033[5;14H%s\033[K\033[6;14H%s\033[K"
-				"\033[7;14H%s\033[K\033[8;14H%s\033[K\033[9;14H%s\033[K",
-				uptime, load, cpu, memory, date);
-			if (fflush(stdout) != 0)
-				break;
 		}
 
 		if (!restored_once) {
@@ -2118,15 +2274,25 @@ int main(int argc, char **argv)
 			deck.slots_dirty = true;
 			deck.cards_dirty = true;
 		}
-		if (deck.focused && (deck.defs_dirty || deck.slots_dirty || deck.cards_dirty))
+		if (deck.focused && !deck.wifi_popup.open &&
+				(deck.defs_dirty || deck.slots_dirty || deck.cards_dirty))
 			render_open_cards(&deck);
 
-		wait_for_events(interactive, &parser, ipc_fd, &deck);
+		wait_for_events(interactive, &parser, ipc_fd, rfkill_fd, netlink_fd, &deck);
 	}
 
+	wifi_popup_close(&deck.wifi_popup);
+	if (rfkill_fd >= 0)
+		close(rfkill_fd);
+	if (netlink_fd >= 0)
+		close(netlink_fd);
 	if (ipc_fd >= 0) {
 		close(ipc_fd);
-		unlink(sock_path);
+		struct stat cur_st;
+		if (!have_sock_st || (lstat(sock_path, &cur_st) == 0 &&
+				cur_st.st_dev == sock_st.st_dev &&
+				cur_st.st_ino == sock_st.st_ino))
+			unlink(sock_path);
 	}
 	if (sigchld_pipe[0] >= 0)
 		close(sigchld_pipe[0]);

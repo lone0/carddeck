@@ -145,13 +145,14 @@ errors in `card-launcher`.
 
 ---
 
-## `CARD-05` — Closing, Shutdown Preservation & `SIGPIPE` Resilience
+## `CARD-05` — Closing, Service Restart Socket Safety & `SIGPIPE` Resilience
 
-**Goal:** Verify `Alt+Q` removes only the closed card, shutdown/reboot preserves
-remaining cards, and abruptly closed IPC clients never kill `card-launcher`.
+**Goal:** Verify `Alt+Q` removes only the closed card, `S42carddeck restart`
+preserves `/run/user/0/card-launcher.sock` (no stale-instance unlink race), and
+abruptly closed IPC clients never kill `card-launcher`.
 
 **Steps:**
-1. Open a temporary managed card:
+1. Record initial `card-launcher` PID and open a temporary managed card:
    ```sh
    carddeck cards open --title CardDeck-CloseMe -- /bin/bash -l
    sleep 2
@@ -164,18 +165,27 @@ remaining cards, and abruptly closed IPC clients never kill `card-launcher`.
    `ratpoison -c delete` / `swaymsg kill`), wait 1 s:
    - **Check 1:** `CLOSE_ID` is removed from `/var/lib/carddeck/deck` and
      `/var/lib/carddeck/cards/$CLOSE_ID` no longer exists; all other cards remain.
-3. Send an immediate-disconnect IPC probe (`SIGPIPE` test) and confirm
+3. Run a full service restart (`S42carddeck restart` on X11, `systemctl restart
+   carddeck` on Wayland), wait 6 s, and verify:
+   ```sh
+   ls -la /run/user/0/card-launcher.sock
+   carddeck cards list
+   ```
+   - **Check 2:** `/run/user/0/card-launcher.sock` **exists** as a live socket
+     (`srwx------`) — proving the old `card-launcher` did not unlink the new
+     socket — and all remaining managed cards were restored.
+4. Send an immediate-disconnect IPC probe (`SIGPIPE` test) and confirm
    `card-launcher` survives and still accepts `--open`:
    ```sh
    LPID=$(pidof card-launcher)
+   # Connect and immediately close without reading reply
    nc -U /run/user/0/card-launcher.sock </dev/null >/dev/null 2>&1 || true
    sleep 0.5
    test "$(pidof card-launcher)" = "$LPID" && echo "ALIVE_AFTER_SIGPIPE"
    ```
-   - **Check 2:** `ALIVE_AFTER_SIGPIPE` printed and `card-launcher` PID is
-     unchanged.
+   - **Check 3:** `ALIVE_AFTER_SIGPIPE` printed and `card-launcher` PID is unchanged.
 
-**PASS:** Checks 1 and 2 succeed.
+**PASS:** Checks 1, 2, and 3 succeed.
 
 ---
 
@@ -231,9 +241,9 @@ place cleanly without corrupting layout or leaving extra scroll lines.
 2. Wait 4 s (2 dashboard ticks), capture `card07-t1.png`.
 3. Inspect both PNGs with vision:
    - **Check 1:** `Time` advanced by ~4 s between `card07-t0.png` and
-     `card07-t1.png`; `CPU`, `Memory`, `Uptime`, and `Load avg` align cleanly
-     on their fixed rows with zero line wrap, duplicate headers, or stray escape
-     characters.
+     `card07-t1.png`; `CPU`, `Memory`, `Uptime`, `Load avg`, `Network`, and
+     `Address` all align cleanly on their fixed rows with zero line wrap,
+     duplicate headers, or stray escape characters.
    - **Check 2:** Cursor is hidden while dashboard is active.
 
 **PASS:** Checks 1 and 2 pass.
@@ -248,7 +258,8 @@ wake up in the background.
 **Steps:**
 1. Focus a plain idle shell card (NOT Slot `0` and NOT `btop`), wait 5 s so
    everything settles.
-2. Sample voluntary context switches (`voluntary_ctxt_switches` in
+2. Sample CPU ticks (`utime + stime`, fields 14 & 15 of `/proc/<pid>/stat`)
+   and voluntary context switches (`voluntary_ctxt_switches` in
    `/proc/<pid>/status`) for `card-launcher` and one idle `card-run` over a
    5-second quiet window:
    ```sh
@@ -261,7 +272,8 @@ wake up in the background.
    R2=$(awk '/voluntary_ctxt_switches/{print $2}' /proc/$RPID/status)
    echo "launcher_ctx_delta=$((S2 - S1)) card_run_ctx_delta=$((R2 - R1))"
    ```
-   - **Check 1:** `launcher_ctx_delta == 0` and `card_run_ctx_delta == 0`.
+   - **Check 1:** `launcher_ctx_delta == 0` (or `<= 1` if a DHCP/RA netlink
+     event arrived) and `card_run_ctx_delta == 0`.
 3. Sample total system idle % over 5 s from `/proc/stat`:
    - **Check 2:** On idle YeeLoong 8089, settled CPU usage is `< 3%` (typically
      `~0.8%`).
