@@ -20,10 +20,15 @@ operator sitting in front of the real physical machine (e.g., Lemote YeeLoong
 ## `PHYS-01` — Physical Keyboard Matrix, `Fn` Keys & Live Chinese IME Typing (`TARGET-03`, `INT-04`)
 
 1. **Agent Setup (SSH):**
-   Open a fresh interactive shell card and focus it:
+   Open a fresh interactive shell card, record its ID, and focus it:
    ```sh
    XDG_RUNTIME_DIR=/run/user/0 DISPLAY=:0.0 carddeck cards open --ephemeral --title CardDeck-PhysKbd -- /bin/bash -l
    sleep 2
+   PHYS_ID=$(for d in /var/lib/carddeck/cards/*; do
+       [ -f "$d/title" ] && [ "$(cat "$d/title")" = "CardDeck-PhysKbd" ] && { basename "$d"; break; }
+   done)
+   test -n "$PHYS_ID"
+   echo "PHYS_ID=$PHYS_ID"
    ```
 2. **Prompt to Human:**
    > **Physical Action (`PHYS-01`):** Please type on the **physical laptop
@@ -41,7 +46,7 @@ operator sitting in front of the real physical machine (e.g., Lemote YeeLoong
    > Tell me the result of steps 1–4.
 3. **Agent Verification (SSH):**
    ```sh
-   XDG_RUNTIME_DIR=/run/user/0 carddeck cards list | grep -q CardDeck-PhysKbd && echo "STILL_OPEN" || echo "CLOSED_OK"
+   (DISPLAY=:0.0 carddeck-wm slots | awk -v id="$PHYS_ID" '$1 == id {found=1} END {exit !found}' || test -d "/var/lib/carddeck/cards/$PHYS_ID") && echo "STILL_OPEN" || echo "CLOSED_OK"
    ```
    **PASS:** Human confirms all 4 physical keyboard/IME steps work cleanly and
    `CLOSED_OK` is verified over SSH.

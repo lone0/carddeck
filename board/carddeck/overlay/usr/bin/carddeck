@@ -20,7 +20,27 @@ detect_stack() {
 }
 
 json_escape() {
-    printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'
+    JSON_VAL="$1" LC_ALL=C awk 'BEGIN {
+        for (i = 1; i < 32; i++) {
+            c = sprintf("%c", i)
+            if (i == 8) esc[c] = "\\b"
+            else if (i == 9) esc[c] = "\\t"
+            else if (i == 10) esc[c] = "\\n"
+            else if (i == 12) esc[c] = "\\f"
+            else if (i == 13) esc[c] = "\\r"
+            else esc[c] = sprintf("\\u%04x", i)
+        }
+        esc["\\"] = "\\\\"
+        esc["\""] = "\\\""
+        s = ENVIRON["JSON_VAL"]
+        out = ""
+        n = length(s)
+        for (i = 1; i <= n; i++) {
+            c = substr(s, i, 1)
+            out = out (c in esc ? esc[c] : c)
+        }
+        printf "%s", out
+    }'
 }
 
 cmd_info() {
@@ -159,7 +179,9 @@ cmd_defs() {
                     printf '%s\t[%s]\t%s\t%s\tpersistent=%s\n' "$id" "${key:- }" "$name" "$cmd" "$persistent"
                 fi
             done
-            [ "$json" -eq 1 ] && printf ']\n'
+            if [ "$json" -eq 1 ]; then
+                printf ']\n'
+            fi
             ;;
         define)
             id=${1:-}
@@ -248,9 +270,12 @@ cmd_shortcuts() {
                     id=$(basename "$d")
                     title=$(cat "$d/title" 2>/dev/null || printf '%s' "$id")
                     cwd=$(cat "$d/cwd" 2>/dev/null || printf '')
-                    count=$(parse_def_field "$d/meta" count || printf '0')
-                    first_used=$(parse_def_field "$d/meta" first_used || printf '0')
-                    last_used=$(parse_def_field "$d/meta" last_used || printf '0')
+                    count=$(parse_def_field "$d/meta" count || true)
+                    [ -n "$count" ] || count=0
+                    first_used=$(parse_def_field "$d/meta" first_used || true)
+                    [ -n "$first_used" ] || first_used=0
+                    last_used=$(parse_def_field "$d/meta" last_used || true)
+                    [ -n "$last_used" ] || last_used=0
                     cmd_str=$(tr '\0' ' ' < "$d/argv" | sed 's/ *$//')
                     status="learning"
                     if [ "$count" -ge "$min_runs" ]; then
@@ -265,13 +290,15 @@ cmd_shortcuts() {
                         first=0
                         printf '{"id":"%s","title":"%s","cmd":"%s","cwd":"%s","count":%s,"first_used":%s,"last_used":%s,"status":"%s"}' \
                             "$(json_escape "$id")" "$(json_escape "$title")" "$(json_escape "$cmd_str")" \
-                            "$(json_escape "$cwd")" "$count" "$first_used" "$last_used" "$status"
+                            "$(json_escape "$cwd")" "$count" "$first_used" "$last_used" "$(json_escape "$status")"
                     else
                         printf '%s\t%s\tx%s\t%s\t%s\t%s\n' "$id" "$status" "$count" "$title" "$cwd" "$cmd_str"
                     fi
                 done
             fi
-            [ "$json" -eq 1 ] && printf ']\n'
+            if [ "$json" -eq 1 ]; then
+                printf ']\n'
+            fi
             ;;
         promote)
             id=${1:-}
@@ -367,7 +394,9 @@ cmd_reload() {
 cmd_docs() {
     printf '%s/SKILL.md\n' "$SKILL_DIR"
     for f in "$SKILL_DIR"/*.md; do
-        [ -f "$f" ] && [ "$(basename "$f")" != "SKILL.md" ] && printf '  %s\n' "$f"
+        if [ -f "$f" ] && [ "$(basename "$f")" != "SKILL.md" ]; then
+            printf '  %s\n' "$f"
+        fi
     done
 }
 

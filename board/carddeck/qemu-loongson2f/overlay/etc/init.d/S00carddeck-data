@@ -1,44 +1,75 @@
 #!/bin/sh
 set -eu
 
+PERSIST_DIR=${CARDDECK_PERSIST_DIR:-/persist}
+READY_FILE=${CARDDECK_DATA_READY_FILE:-/run/carddeck-data.ready}
+PROC_MOUNTS=${CARDDECK_PROC_MOUNTS:-/proc/mounts}
+ROOT_DIR=${CARDDECK_ROOT_DIR:-/root}
+HOME_DIR=${CARDDECK_HOME_DIR:-/home}
+VAR_LIB_DIR=${CARDDECK_VAR_LIB_DIR:-/var/lib}
+SKILL_SRC=${CARDDECK_SKILL_SRC:-/usr/share/carddeck/skill}
+MOUNT_RETRIES=${CARDDECK_MOUNT_RETRIES:-25}
+MOUNT_SLEEP=${CARDDECK_MOUNT_SLEEP:-0.2}
+
+is_mounted() {
+    awk -v mp="$1" '$2 == mp { found = 1; exit } END { exit !found }' "$PROC_MOUNTS"
+}
+
+fail_boot() {
+    echo "FAIL ($1)"
+    if [ -w /dev/console ]; then
+        printf 'CARDDECK DATA DISK ERROR: %s\n' "$1" > /dev/console 2>/dev/null || true
+    fi
+    exit 1
+}
+
 case "${1:-start}" in
   start)
     printf "Mounting CardDeck persistent data: "
-    mkdir -p /persist
-    i=0
-    while [ "$i" -lt 25 ]; do
-        if mount -t ext4 LABEL=carddeck-data /persist 2>/dev/null; then
-            break
+    rm -f "$READY_FILE"
+    mkdir -p "$PERSIST_DIR"
+    if ! is_mounted "$PERSIST_DIR"; then
+        i=0
+        while [ "$i" -lt "$MOUNT_RETRIES" ]; do
+            if mount -t ext4 LABEL=carddeck-data "$PERSIST_DIR" 2>/dev/null; then
+                break
+            fi
+            sleep "$MOUNT_SLEEP"
+            i=$((i + 1))
+        done
+    fi
+    if ! is_mounted "$PERSIST_DIR"; then
+        fail_boot "missing or unmountable ext4 data disk with LABEL=carddeck-data"
+    fi
+    if [ ! -f "$PERSIST_DIR/.carddeck-initialized" ]; then
+        if ! (
+            mkdir -p "$PERSIST_DIR/root" "$PERSIST_DIR/home" "$PERSIST_DIR/var-lib" &&
+            chmod 0700 "$PERSIST_DIR/root" &&
+            { [ ! -d "$ROOT_DIR" ] || cp -a "$ROOT_DIR/." "$PERSIST_DIR/root/"; } &&
+            { [ ! -d "$HOME_DIR" ] || cp -a "$HOME_DIR/." "$PERSIST_DIR/home/"; } &&
+            { [ ! -d "$VAR_LIB_DIR" ] || cp -a "$VAR_LIB_DIR/." "$PERSIST_DIR/var-lib/"; } &&
+            touch "$PERSIST_DIR/.carddeck-initialized"
+        ); then
+            fail_boot "failed to seed persistent data on $PERSIST_DIR"
         fi
-        sleep 0.2
-        i=$((i + 1))
-    done
-    if ! grep -qs ' /persist ' /proc/mounts; then
-        echo "FAIL (missing ext4 data disk with LABEL=carddeck-data)"
-        exit 1
     fi
-    if [ ! -f /persist/.carddeck-initialized ]; then
-        mkdir -p /persist/root /persist/home /persist/var-lib
-        chmod 0700 /persist/root
-        cp -a /root/. /persist/root/ 2>/dev/null || true
-        cp -a /home/. /persist/home/ 2>/dev/null || true
-        cp -a /var/lib/. /persist/var-lib/ 2>/dev/null || true
-        touch /persist/.carddeck-initialized
+    if [ -d "$SKILL_SRC" ] && [ ! -e "$PERSIST_DIR/root/.agents/skills/carddeck" ]; then
+        mkdir -p "$PERSIST_DIR/root/.agents/skills"
+        ln -sfn "$SKILL_SRC" "$PERSIST_DIR/root/.agents/skills/carddeck"
     fi
-    if [ -d /usr/share/carddeck/skill ] && [ ! -e /persist/root/.agents/skills/carddeck ]; then
-        mkdir -p /persist/root/.agents/skills
-        ln -sfn /usr/share/carddeck/skill /persist/root/.agents/skills/carddeck
-    fi
-    mkdir -p /root /home /var/lib
-    mount --bind /persist/root /root
-    mount --bind /persist/home /home
-    mount --bind /persist/var-lib /var/lib
+    mkdir -p "$ROOT_DIR" "$HOME_DIR" "$VAR_LIB_DIR"
+    is_mounted "$ROOT_DIR" || mount --bind "$PERSIST_DIR/root" "$ROOT_DIR"
+    is_mounted "$HOME_DIR" || mount --bind "$PERSIST_DIR/home" "$HOME_DIR"
+    is_mounted "$VAR_LIB_DIR" || mount --bind "$PERSIST_DIR/var-lib" "$VAR_LIB_DIR"
+    mkdir -p "$(dirname "$READY_FILE")"
+    touch "$READY_FILE"
     echo "OK"
     ;;
   stop)
-    umount /var/lib 2>/dev/null || true
-    umount /home 2>/dev/null || true
-    umount /root 2>/dev/null || true
-    umount /persist 2>/dev/null || true
+    rm -f "$READY_FILE"
+    umount "$VAR_LIB_DIR" 2>/dev/null || true
+    umount "$HOME_DIR" 2>/dev/null || true
+    umount "$ROOT_DIR" 2>/dev/null || true
+    umount "$PERSIST_DIR" 2>/dev/null || true
     ;;
 esac

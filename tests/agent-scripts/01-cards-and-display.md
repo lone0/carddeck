@@ -155,7 +155,10 @@ remaining cards, and abruptly closed IPC clients never kill `card-launcher`.
    ```sh
    carddeck cards open --title CardDeck-CloseMe -- /bin/bash -l
    sleep 2
-   CLOSE_ID=$(carddeck cards list | awk '/CardDeck-CloseMe/{print $1; exit}')
+   CLOSE_ID=$(for id in $(cat /var/lib/carddeck/deck); do
+       [ "$(cat "/var/lib/carddeck/cards/$id/title" 2>/dev/null)" = "CardDeck-CloseMe" ] && { echo "$id"; break; }
+   done)
+   test -n "$CLOSE_ID"
    ```
 2. Close that card via WM delete (`carddeck-wm focus "$CLOSE_ID"`, then
    `ratpoison -c delete` / `swaymsg kill`), wait 1 s:
@@ -183,18 +186,26 @@ visible with crash indicator and restarts on `Enter`, and direct-app cards
 never report `card-run` as their `fg` label.
 
 **Steps:**
-1. Open a clean-exit direct card:
+1. Open a clean-exit direct card, capture its ID while active, and wait for it to exit:
    ```sh
-   carddeck cards open --title CardDeck-CleanExit -- /bin/sh -c 'sleep 1; exit 0'
+   carddeck cards open --title CardDeck-CleanExit -- /bin/sh -c 'sleep 3; exit 0'
+   sleep 1
+   CLEAN_ID=$(for id in $(cat /var/lib/carddeck/deck); do
+       [ "$(cat "/var/lib/carddeck/cards/$id/title" 2>/dev/null)" = "CardDeck-CleanExit" ] && { echo "$id"; break; }
+   done)
+   test -n "$CLEAN_ID"
    sleep 3
-   carddeck cards list | grep -q CardDeck-CleanExit && echo "STILL_OPEN" || echo "CLOSED_CLEANLY"
+   (grep -qx "$CLEAN_ID" /var/lib/carddeck/deck || test -d "/var/lib/carddeck/cards/$CLEAN_ID") && echo "STILL_OPEN" || echo "CLOSED_CLEANLY"
    ```
-   - **Check 1:** Prints `CLOSED_CLEANLY`.
+   - **Check 1:** `CLEAN_ID` was found and `CLOSED_CLEANLY` is printed.
 2. Open a crashing direct card:
    ```sh
    carddeck cards open --title CardDeck-CrashTest -- /bin/sh -c 'echo CRASH_MARKER_42; exit 7'
    sleep 2
-   CID=$(carddeck cards list | awk '/CardDeck-CrashTest/{print $1; exit}')
+   CID=$(for id in $(cat /var/lib/carddeck/deck); do
+       [ "$(cat "/var/lib/carddeck/cards/$id/title" 2>/dev/null)" = "CardDeck-CrashTest" ] && { echo "$id"; break; }
+   done)
+   test -n "$CID"
    cat "/run/user/0/carddeck-fg-$CID"
    ```
    - **Check 2:** Card `$CID` remains open in `deck`, its `fg` file shows a
