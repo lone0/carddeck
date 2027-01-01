@@ -224,18 +224,24 @@ directories and partial state gracefully without crashing or wiping the deck.
 `singleton=true` cards focus the existing card instead of opening duplicates.
 
 **Steps:**
-1. Open a singleton card twice via `card-launcher --open --singleton btop`:
+1. Open a singleton card twice via `card-launcher --open --singleton btop` and
+   count persisted deck entries matching `singleton == btop` by card ID:
    ```sh
+   count_btop() {
+     for id in $(cat /var/lib/carddeck/deck); do
+       [ "$(cat "/var/lib/carddeck/cards/$id/singleton" 2>/dev/null)" = "btop" ] && echo "$id"
+     done | wc -l
+   }
    card-launcher --open --singleton btop --title CardDeck-btop -- btop
    sleep 2
-   COUNT1=$(carddeck cards list | grep -c 'CardDeck-btop')
+   COUNT1=$(count_btop)
    card-launcher --open --singleton btop --title CardDeck-btop -- btop
    sleep 1
-   COUNT2=$(carddeck cards list | grep -c 'CardDeck-btop')
+   COUNT2=$(count_btop)
    echo "singleton_counts=$COUNT1,$COUNT2"
    ```
    - **Check 1:** `singleton_counts=1,1` (second launch focused the existing
-     `CardDeck-btop` card rather than spawning a duplicate).
+     `btop` singleton card rather than spawning a duplicate).
 2. Open an ephemeral card via `card-launcher --open --ephemeral --title
    CardDeck-Eph -- /bin/bash -l`, confirm it is NOT written to
    `/var/lib/carddeck/deck`, restart CardDeck, and confirm `CardDeck-Eph` did
