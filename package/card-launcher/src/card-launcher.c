@@ -1989,6 +1989,16 @@ static void wait_for_events(bool interactive, struct input_parser *parser,
 		if (!running)
 			return;
 
+		if (deck->wifi_popup.open &&
+				wifi_popup_escape_remaining_ms(&deck->wifi_popup) == 0 &&
+				wifi_popup_flush_escape(&deck->wifi_popup) == WIFI_POPUP_CLOSED) {
+			deck->dashboard_dirty = true;
+			deck->defs_dirty = true;
+			deck->slots_dirty = true;
+			deck->cards_dirty = true;
+			return;
+		}
+
 		if (has_pending_reap(deck)) {
 			timeout = 25;
 		} else if (!deck->focused) {
@@ -2003,6 +2013,9 @@ static void wait_for_events(bool interactive, struct input_parser *parser,
 				return;
 			timeout = (int)(2000 - elapsed);
 		}
+		long esc_rem = wifi_popup_escape_remaining_ms(&deck->wifi_popup);
+		if (esc_rem >= 0 && (timeout < 0 || esc_rem < timeout))
+			timeout = (int)esc_rem;
 
 		if (sigchld_pipe[0] >= 0) {
 			idx_sig = (int)nfds;
@@ -2132,6 +2145,7 @@ static void wait_for_events(bool interactive, struct input_parser *parser,
 					}
 				}
 				if (deck->wifi_popup.open &&
+						wifi_popup_escape_remaining_ms(&deck->wifi_popup) == 0 &&
 						wifi_popup_flush_escape(&deck->wifi_popup) == WIFI_POPUP_CLOSED) {
 					deck->dashboard_dirty = true;
 					deck->defs_dirty = true;

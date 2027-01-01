@@ -43,6 +43,7 @@ class MockWpaServer:
         self.scan_delay = 0.0
         self.post_scan_results = None
         self.ip6_address = ""
+        self.fail_disconnect = False
         self.signal_poll_reply = "RSSI=-54\nLINKSPEED=2882\nNOISE=-92\nFREQUENCY=6115\n"
         self.scan_results = [
             ("aa:bb:cc:dd:ee:01", 5180, -48, "[WPA2-PSK-CCMP][ESS]", "HomeNet"),
@@ -174,6 +175,8 @@ class MockWpaServer:
                 self.current_id = -1
             return "OK\n"
         if msg == "DISCONNECT":
+            if self.fail_disconnect:
+                return "FAIL\n"
             self.state = "DISCONNECTED"
             return "OK\n"
         if msg == "SAVE_CONFIG":
@@ -632,10 +635,180 @@ finally:
                                env=env, check=True, stdout=subprocess.DEVNULL)
                 self.assertEqual(wpa.networks[wpa.current_id]["ssid"], "NewAP")
 
+                # Reconnecting an existing WPA profile without passphrase must preserve its WPA settings
+                saved_before = wpa.saved_count
+                subprocess.run([CARDDECK_BIN, "wifi", "connect", "HomeNet"],
+                               env=env, check=True, stdout=subprocess.DEVNULL)
+                self.assertEqual(wpa.current_id, 0)
+                self.assertEqual(wpa.networks[0]["key_mgmt"], "WPA-PSK")
+                self.assertEqual(wpa.networks[0]["psk"], "secret1234")
+                self.assertEqual(wpa.saved_count, saved_before + 1)
+
+                # Connecting a brand-new SSID without passphrase configures an open network
+                subprocess.run([CARDDECK_BIN, "wifi", "connect", "OpenCafe"],
+                               env=env, check=True, stdout=subprocess.DEVNULL)
+                self.assertEqual(wpa.networks[wpa.current_id]["ssid"], "OpenCafe")
+                self.assertEqual(wpa.networks[wpa.current_id]["key_mgmt"], "NONE")
+
+                # Failed wpa_supplicant responses (which real wpa_cli prints as FAIL with exit 0) must propagate non-zero and not save_config
+                saved_before = wpa.saved_count
+                nets_before = set(wpa.networks.keys())
+                bad_psk = subprocess.run(
+                    [CARDDECK_BIN, "wifi", "connect", "BadNet", "123"],
+                    capture_output=True, text=True, env=env,
+                )
+                self.assertNotEqual(bad_psk.returncode, 0)
+                self.assertEqual(set(wpa.networks.keys()), nets_before)
+                self.assertEqual(wpa.saved_count, saved_before)
+
+                bad_forget = subprocess.run(
+                    [CARDDECK_BIN, "wifi", "forget", "999"],
+                    capture_output=True, text=True, env=env,
+                )
+                self.assertNotEqual(bad_forget.returncode, 0)
+                self.assertNotIn("Forgot WiFi profile", bad_forget.stdout)
+                self.assertEqual(wpa.saved_count, saved_before)
+
+                bad_edit = subprocess.run(
+                    [CARDDECK_BIN, "wifi", "edit", "999", "--priority", "5"],
+                    capture_output=True, text=True, env=env,
+                )
+                self.assertNotEqual(bad_edit.returncode, 0)
+                self.assertNotIn("Updated WiFi profile", bad_edit.stdout)
+                self.assertEqual(wpa.saved_count, saved_before)
+
+                bad_edit_psk = subprocess.run(
+                    [CARDDECK_BIN, "wifi", "edit", "0", "--psk", "123"],
+                    capture_output=True, text=True, env=env,
+                )
+                self.assertNotEqual(bad_edit_psk.returncode, 0)
+                self.assertEqual(wpa.networks[0]["psk"], "secret1234")
+                self.assertEqual(wpa.saved_count, saved_before)
+
+                wpa.fail_disconnect = True
+                bad_disc = subprocess.run(
+                    [CARDDECK_BIN, "wifi", "disconnect"],
+                    capture_output=True, text=True, env=env,
+                )
+                self.assertNotEqual(bad_disc.returncode, 0)
+                self.assertNotIn("Disconnected", bad_disc.stdout)
+                wpa.fail_disconnect = False
+
                 subprocess.run([CARDDECK_BIN, "wifi", "forget", "1"],
                                env=env, check=True, stdout=subprocess.DEVNULL)
                 self.assertNotIn(1, wpa.networks)
             finally:
+                wpa.close()
+
+    def test_wifi_popup_scrolling_hit_testing_and_split_escape_sequences(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            net, rfkill, _ = make_fake_sysfs(base)
+            ctrl_dir = base / "wpa_ctrl"
+            wpa = MockWpaServer(ctrl_dir, "wlan0")
+            wpa.networks = {
+                i: {"ssid": f"SavedNet{i:02d}", "psk": "secret1234", "key_mgmt": "WPA-PSK", "priority": i}
+                for i in range(10)
+            }
+            wpa.next_id = 10
+            wpa.current_id = 0
+            wpa.scan_results = [
+                (f"aa:bb:cc:dd:ee:{i:02x}", 5180, -40 - i, "[WPA2-PSK-CCMP][ESS]", f"ScanNet{i:02d}")
+                for i in range(12)
+            ]
+
+            wm = base / "carddeck-wm"
+            wm.write_text("#!/bin/sh\nexit 0\n")
+            wm.chmod(0o755)
+            env = dict(
+                os.environ,
+                PATH=str(base) + os.pathsep + os.environ["PATH"],
+                CARDDECK_STATE_DIR=str(base / "state"),
+                CARDDECK_SOCKET=str(base / "launcher.sock"),
+                CARDDECK_CARD_RUN=str(self.card_run),
+                CARDDECK_NET_SYSFS=str(net),
+                CARDDECK_RFKILL_SYSFS=str(rfkill),
+                CARDDECK_WPA_CTRL_DIR=str(ctrl_dir),
+                CARDDECK_WIFI_IFACE="wlan0",
+                CARDDECK_NO_FACTORY_SEED="1",
+            )
+            master, slave = pty.openpty()
+            proc = subprocess.Popen(
+                [self.launcher], stdin=slave, stdout=slave, stderr=slave, env=env
+            )
+            out = bytearray()
+
+            def wait_for(needle, timeout=5.0):
+                deadline = time.monotonic() + timeout
+                while time.monotonic() < deadline:
+                    if select.select([master], [], [], 0.05)[0]:
+                        out.extend(os.read(master, 4096))
+                    if needle in out:
+                        return
+                self.fail(f"timed out waiting for {needle!r}; out={out[-1200:]!r}")
+
+            try:
+                wait_for(b"SavedNet00")
+                out.clear()
+                os.write(master, b"w")
+                wait_for(b"SavedNet07")
+                self.assertNotIn(b"SavedNet08", out)
+                self.assertNotIn(b"ScanNet10", out)
+
+                # Pressing 'j' 8 times scrolls SavedNet08 into view
+                out.clear()
+                os.write(master, b"j" * 8)
+                wait_for(b"SavedNet08")
+
+                # Clicking blank separator row (row 15) must NOT act on unseen SavedNet08/09
+                os.write(master, b"\x1b[<0;10;15M")
+                time.sleep(0.15)
+                self.assertEqual(wpa.current_id, 0)
+
+                # Clicking first visible saved row (row 7) while scrolled by 1 activates SavedNet01
+                out.clear()
+                os.write(master, b"\x1b[<0;10;7M")
+                wait_for(b"Switching to saved network 'SavedNet01'")
+                self.assertEqual(wpa.current_id, 1)
+
+                # Move back to SavedNet08 via 'j' * 7, then Enter activates SavedNet08
+                out.clear()
+                os.write(master, b"j" * 7 + b"\n")
+                wait_for(b"Switching to saved network 'SavedNet08'")
+                self.assertEqual(wpa.current_id, 8)
+
+                # Split escape sequence across reads (ESC, wait 250ms, then [A) must move Up to SavedNet07, not close popup
+                out.clear()
+                os.write(master, b"\x1b")
+                time.sleep(0.25)
+                os.write(master, b"[A\n")
+                wait_for(b"Switching to saved network 'SavedNet07'")
+                self.assertNotIn(b"CARD-DECK: LAUNCHER", out)
+                self.assertEqual(wpa.current_id, 7)
+
+                # Scroll down into ScanNet11 (beyond first 10 visible scan entries)
+                out.clear()
+                os.write(master, b"j" * 14)
+                wait_for(b"ScanNet11")
+
+                # Split SGR mouse sequence across reads (ESC, wait 250ms, then [<0;10;7M) clicks visible row 7
+                # Scroll back to top of saved first so row 7 is SavedNet00
+                os.write(master, b"k" * 21)
+                wait_for(b"SavedNet00")
+                out.clear()
+                os.write(master, b"\x1b")
+                time.sleep(0.25)
+                os.write(master, b"[<0;10;7M")
+                wait_for(b"Switching to saved network 'SavedNet00'")
+                self.assertEqual(wpa.current_id, 0)
+
+                # Isolated bare ESC still closes the popup after the short escape timeout
+                out.clear()
+                os.write(master, b"\x1b")
+                wait_for(b"CARD-DECK: LAUNCHER")
+            finally:
+                proc.terminate(); proc.wait(timeout=5)
+                os.close(master); os.close(slave)
                 wpa.close()
 
     def test_rfkill_event_updates_launcher_immediately(self):

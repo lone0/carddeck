@@ -22,6 +22,10 @@ enum wifi_popup_result {
 	WIFI_POPUP_OPEN_MONITOR,
 };
 
+#define WIFI_POPUP_MAX_SAVED_VIS 8
+#define WIFI_POPUP_MAX_SCAN_VIS 10
+#define WIFI_POPUP_ESC_TIMEOUT_MS 350
+
 struct wifi_popup {
 	bool open;
 	struct wifi_status status;
@@ -30,6 +34,10 @@ struct wifi_popup {
 	struct wifi_scan_entry scan[WIFI_MAX_SCAN];
 	size_t scan_count;
 	int cursor; /* 0..saved_count-1 = saved, saved_count..total-1 = scan */
+	size_t saved_scroll;
+	size_t scan_scroll;
+	size_t saved_vis;
+	size_t scan_vis;
 	int saved_first_row;
 	int scan_first_row;
 	enum wifi_popup_prompt prompt;
@@ -45,6 +53,7 @@ struct wifi_popup {
 	time_t scan_started_at;
 	/* Minimal escape parser for arrow keys and SGR mouse inside popup */
 	unsigned int esc_state;
+	struct timespec esc_started_at;
 	char esc_buf[48];
 	size_t esc_len;
 };
@@ -70,7 +79,10 @@ void wifi_popup_render(struct wifi_popup *p);
 enum wifi_popup_result wifi_popup_handle_byte(struct wifi_popup *p,
 		unsigned char c, bool *focus_changed, bool *new_focused);
 
-/* Flush a bare Esc keypress (after processing a read() buffer) */
+/* Remaining ms until a pending bare Esc flushes, or -1 if none pending */
+long wifi_popup_escape_remaining_ms(const struct wifi_popup *p);
+
+/* Flush a bare Esc keypress (after escape timeout expires) */
 enum wifi_popup_result wifi_popup_flush_escape(struct wifi_popup *p);
 
 #endif

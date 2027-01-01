@@ -144,12 +144,44 @@ static void clamp_cursor(struct wifi_popup *p)
 
 	if (total <= 0) {
 		p->cursor = 0;
+		p->saved_scroll = 0;
+		p->scan_scroll = 0;
 		return;
 	}
 	if (p->cursor < 0)
 		p->cursor = 0;
 	if (p->cursor >= total)
 		p->cursor = total - 1;
+
+	if (p->saved_count <= WIFI_POPUP_MAX_SAVED_VIS) {
+		p->saved_scroll = 0;
+	} else {
+		size_t max_off = p->saved_count - WIFI_POPUP_MAX_SAVED_VIS;
+		if (p->saved_scroll > max_off)
+			p->saved_scroll = max_off;
+		if (p->cursor < (int)p->saved_count) {
+			size_t idx = (size_t)p->cursor;
+			if (idx < p->saved_scroll)
+				p->saved_scroll = idx;
+			else if (idx >= p->saved_scroll + WIFI_POPUP_MAX_SAVED_VIS)
+				p->saved_scroll = idx - WIFI_POPUP_MAX_SAVED_VIS + 1;
+		}
+	}
+
+	if (p->scan_count <= WIFI_POPUP_MAX_SCAN_VIS) {
+		p->scan_scroll = 0;
+	} else {
+		size_t max_off = p->scan_count - WIFI_POPUP_MAX_SCAN_VIS;
+		if (p->scan_scroll > max_off)
+			p->scan_scroll = max_off;
+		if (p->cursor >= (int)p->saved_count) {
+			size_t idx = (size_t)(p->cursor - (int)p->saved_count);
+			if (idx < p->scan_scroll)
+				p->scan_scroll = idx;
+			else if (idx >= p->scan_scroll + WIFI_POPUP_MAX_SCAN_VIS)
+				p->scan_scroll = idx - WIFI_POPUP_MAX_SCAN_VIS + 1;
+		}
+	}
 }
 
 void wifi_popup_refresh(struct wifi_popup *p)
@@ -238,6 +270,7 @@ void wifi_popup_render(struct wifi_popup *p)
 {
 	int row = 1;
 
+	clamp_cursor(p);
 	printf("\033[H\033[2J\033[?25l");
 	printf("\033[1;36mCARD-DECK: WIFI PROFILES\033[0m"
 		"          \033[90m[Esc/q] Back   [m] Live Monitor\033[0m\033[K\n\n");
@@ -274,17 +307,31 @@ void wifi_popup_render(struct wifi_popup *p)
 	row++;
 
 	/* Saved Networks */
-	printf("\033[1;33mSaved Networks\033[0m  \033[90mEnter: connect  e: edit  d: forget  x: disconnect\033[0m\033[K\n");
+	if (p->saved_count > WIFI_POPUP_MAX_SAVED_VIS) {
+		size_t vis = p->saved_count - p->saved_scroll;
+		if (vis > WIFI_POPUP_MAX_SAVED_VIS)
+			vis = WIFI_POPUP_MAX_SAVED_VIS;
+		printf("\033[1;33mSaved Networks\033[0m \033[90m(%zu-%zu/%zu)\033[0m  "
+			"\033[90mEnter: connect  e: edit  d: forget  x: disconnect\033[0m\033[K\n",
+			p->saved_scroll + 1, p->saved_scroll + vis, p->saved_count);
+	} else {
+		printf("\033[1;33mSaved Networks\033[0m  \033[90mEnter: connect  e: edit  d: forget  x: disconnect\033[0m\033[K\n");
+	}
 	row++;
 	p->saved_first_row = row;
 	if (p->saved_count == 0) {
+		p->saved_vis = 0;
 		printf("  \033[90m(no saved profiles)\033[0m\033[K\n");
 		row++;
 	} else {
-		size_t vis = p->saved_count < 8 ? p->saved_count : 8;
+		size_t vis = p->saved_count - p->saved_scroll;
+		if (vis > WIFI_POPUP_MAX_SAVED_VIS)
+			vis = WIFI_POPUP_MAX_SAVED_VIS;
+		p->saved_vis = vis;
 		for (size_t i = 0; i < vis; i++) {
-			bool sel = ((int)i == p->cursor);
-			const struct wifi_saved_net *n = &p->saved[i];
+			size_t idx = p->saved_scroll + i;
+			bool sel = ((int)idx == p->cursor);
+			const struct wifi_saved_net *n = &p->saved[idx];
 			printf("%s  [%d] %c %-26.26s \033[90m%s prio=%d\033[0m\033[K\n",
 				sel ? "\033[7m>" : " ",
 				n->id,
@@ -306,22 +353,34 @@ void wifi_popup_render(struct wifi_popup *p)
 			printf("\033[1;33mNearby Networks\033[0m  \033[33mScanning... (%lds)\033[0m  \033[90ma: add hidden/new  Enter: connect\033[0m\033[K\n", elapsed);
 		else
 			printf("\033[1;33mNearby Networks\033[0m  \033[33mScanning...\033[0m  \033[90ma: add hidden/new  Enter: connect\033[0m\033[K\n");
+	} else if (p->scan_count > WIFI_POPUP_MAX_SCAN_VIS) {
+		size_t vis = p->scan_count - p->scan_scroll;
+		if (vis > WIFI_POPUP_MAX_SCAN_VIS)
+			vis = WIFI_POPUP_MAX_SCAN_VIS;
+		printf("\033[1;33mNearby Networks\033[0m \033[90m(%zu-%zu/%zu)\033[0m  "
+			"\033[90ms: rescan  a: add hidden/new  Enter: connect\033[0m\033[K\n",
+			p->scan_scroll + 1, p->scan_scroll + vis, p->scan_count);
 	} else {
 		printf("\033[1;33mNearby Networks\033[0m  \033[90ms: rescan  a: add hidden/new  Enter: connect\033[0m\033[K\n");
 	}
 	row++;
 	p->scan_first_row = row;
 	if (p->scan_count == 0) {
+		p->scan_vis = 0;
 		if (p->scanning)
 			printf("  \033[33m(scanning nearby networks...)\033[0m\033[K\n");
 		else
 			printf("  \033[90m(no scan results — press s to scan, or a to add manually)\033[0m\033[K\n");
 		row++;
 	} else {
-		size_t vis = p->scan_count < 10 ? p->scan_count : 10;
+		size_t vis = p->scan_count - p->scan_scroll;
+		if (vis > WIFI_POPUP_MAX_SCAN_VIS)
+			vis = WIFI_POPUP_MAX_SCAN_VIS;
+		p->scan_vis = vis;
 		for (size_t i = 0; i < vis; i++) {
-			bool sel = ((int)(p->saved_count + i) == p->cursor);
-			const struct wifi_scan_entry *e = &p->scan[i];
+			size_t idx = p->scan_scroll + i;
+			bool sel = ((int)(p->saved_count + idx) == p->cursor);
+			const struct wifi_scan_entry *e = &p->scan[idx];
 			printf("%s  %s %-24.24s %7s  %4d dBm  %-5s %s\033[0m\033[K\n",
 				sel ? "\033[7m>" : " ",
 				wifi_signal_bars(e->signal_dbm, true),
@@ -577,13 +636,16 @@ enum wifi_popup_result wifi_popup_handle_byte(struct wifi_popup *p,
 					sscanf(p->esc_buf, "%u;%u;%u%c", &btn, &col, &row, &kind) == 4 &&
 					btn == 0 && kind == 'M') {
 				if ((int)row >= p->saved_first_row &&
-						(int)row < p->saved_first_row + (int)p->saved_count) {
-					p->cursor = (int)row - p->saved_first_row;
+						(int)row < p->saved_first_row + (int)p->saved_vis) {
+					p->cursor = (int)(p->saved_scroll +
+						(size_t)((int)row - p->saved_first_row));
 					activate_cursor_item(p);
 					wifi_popup_render(p);
 				} else if ((int)row >= p->scan_first_row &&
-						(int)row < p->scan_first_row + (int)p->scan_count) {
-					p->cursor = (int)p->saved_count + ((int)row - p->scan_first_row);
+						(int)row < p->scan_first_row + (int)p->scan_vis) {
+					p->cursor = (int)p->saved_count +
+						(int)(p->scan_scroll +
+						(size_t)((int)row - p->scan_first_row));
 					activate_cursor_item(p);
 					wifi_popup_render(p);
 				}
@@ -596,11 +658,12 @@ enum wifi_popup_result wifi_popup_handle_byte(struct wifi_popup *p,
 	}
 
 	if (c == '\033') {
-		/* Peek-free: bare Esc closes prompt or popup if no '[' follows — wait:
-		 * since bytes arrive together for CSI, use esc_state=1 only when needed?
-		 * Actually handle Esc cleanly: if prompt active cancel prompt, else enter esc_state=1;
-		 * 'q' always closes immediately too! */
+		/* Record timestamp so bare Esc only fires after WIFI_POPUP_ESC_TIMEOUT_MS */
 		p->esc_state = 1;
+		if (clock_gettime(CLOCK_MONOTONIC, &p->esc_started_at) != 0) {
+			p->esc_started_at.tv_sec = 0;
+			p->esc_started_at.tv_nsec = 0;
+		}
 		return WIFI_POPUP_STAY;
 	}
 
@@ -729,6 +792,24 @@ enum wifi_popup_result wifi_popup_handle_byte(struct wifi_popup *p,
 		break;
 	}
 	return WIFI_POPUP_STAY;
+}
+
+long wifi_popup_escape_remaining_ms(const struct wifi_popup *p)
+{
+	struct timespec now;
+	long elapsed;
+
+	if (!p || !p->open || p->esc_state != 1)
+		return -1;
+	if (clock_gettime(CLOCK_MONOTONIC, &now) != 0)
+		return 0;
+	elapsed = (now.tv_sec - p->esc_started_at.tv_sec) * 1000L +
+		(now.tv_nsec - p->esc_started_at.tv_nsec) / 1000000L;
+	if (elapsed < 0)
+		return 0;
+	if (elapsed >= WIFI_POPUP_ESC_TIMEOUT_MS)
+		return 0;
+	return WIFI_POPUP_ESC_TIMEOUT_MS - elapsed;
 }
 
 enum wifi_popup_result wifi_popup_flush_escape(struct wifi_popup *p)
