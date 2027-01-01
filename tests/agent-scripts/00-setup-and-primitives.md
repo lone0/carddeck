@@ -3,7 +3,7 @@
 Read this file first before running any playbook in `tests/agent-scripts/`.
 Every script in this folder is designed for an AI agent with **zero prior
 knowledge of CardDeck** to execute end-to-end against a real physical target
-over SSH (plus optional human-in-the-loop prompts for physical actions).
+over SSH (plus optional human-in-the-loop prompts for physical switches/audio).
 
 ---
 
@@ -17,10 +17,10 @@ over SSH (plus optional human-in-the-loop prompts for physical actions).
 - **Unmanaged Windows** are windows opened directly (outside `card-launcher`);
   they look the same in the WM but must never appear in persistent `deck`.
 - **Persistent state** lives under `/var/lib/carddeck/` (`deck`, `next-id`,
-  `.key`, `cards/<id>/`, `shortcuts/<hash>/`) and user definitions live under
-  `~/.config/carddeck/cards.d/*.card`.
+  `.key`, `cards/<id>/`, `shortcuts/<hash>/`, `wpa_supplicant.conf`) and user
+  definitions live under `~/.config/carddeck/cards.d/*.card`.
 - **On-device CLI:** `/usr/bin/carddeck` (`info`, `cards`, `defs`, `shortcuts`,
-  `im`, `reload`, `docs` — most support `--json`).
+  `wifi`, `im`, `reload`, `docs` — most support `--json`).
 - **Stateless WM adapter:** `/usr/bin/carddeck-wm` (`spawn`, `focus`, `slots`,
   `wait`, `ping`, `focus-launcher`).
 
@@ -32,9 +32,9 @@ Ask the user (or read from the run request) for:
 
 - `TARGET_HOST`: SSH address of the real machine (e.g., `root@192.168.28.167`).
 - `TARGET_AUTH`: SSH key or password (never log or commit credentials).
-- `SUITE_SCOPE`: Which playbooks (`01`, `02`, `04`, `05`, `06`) to run, and
-  whether destructive reboot / rootfs-replacement tests (`DATA-01`, `DATA-02`,
-  `CARD-01`) are authorized on this machine.
+- `SUITE_SCOPE`: Which playbooks (`01`–`06`) to run, and whether destructive
+  reboot / rootfs-replacement tests (`DATA-01`, `DATA-02`, `CARD-01`) are
+  authorized on this machine.
 
 ---
 
@@ -52,6 +52,8 @@ Record from the output:
 1. `STACK`: `x11` (`ratpoison` + `xterm`) or `wayland` (`sway` + `foot`).
 2. `ARCH`: e.g., `mips64` (Lemote YeeLoong 8089) or `x86_64`.
 3. `KERNEL`: exact `uname -r` string.
+4. `WIFI_IFACE`: wireless interface from `carddeck wifi status --json` (or
+   `none` on wired-only machines).
 
 ### Mandatory Environment Prefix for Remote GUI / CLI Commands
 
@@ -88,6 +90,7 @@ X11 tools over a non-graphical SSH shell, **always** export:
    ```
 2. **Always restore user state after destructive or fresh-boot tests:**
    ```sh
+   # Stop CardDeck cleanly, restore backup, restart
    /etc/init.d/S42carddeck stop 2>/dev/null || systemctl stop carddeck 2>/dev/null || true
    rm -rf /var/lib/carddeck /root/.config/carddeck
    tar -xzf "$BACKUP" -C /
@@ -97,8 +100,8 @@ X11 tools over a non-graphical SSH shell, **always** export:
    rootfs tarball (`DATA-01`/`DATA-02`), upload to ext4 `/` (not tmpfs
    `/var/tmp`), verify `sha256sum` and `gzip -t`, and exclude `./var`,
    `./etc/resolv.conf`, and machine-specific network configs.
-4. **Never commit secrets** (`/var/lib/carddeck/.key`, `env.enc`, SSH
-   passwords) into logs or repository files.
+4. **Never commit secrets** (Wi-Fi passphrases, `/var/lib/carddeck/.key`,
+   `env.enc`, SSH passwords) into logs or repository files.
 
 ---
 
@@ -167,12 +170,14 @@ Whenever a playbook says **"Capture screenshot `<name>.png` and visually verify.
 
 ### Primitive C — Send Keys to an Active Card Terminal
 
-- Prefer `carddeck` CLI when testing card operations (`carddeck cards open`,
-  `carddeck defs ...`, `carddeck im ...`), OR
-- Run an isolated interactive PTY test via SSH (`ssh -tt ...`) for terminal
-  rendering checks, OR
-- Use `xdotool` (X11) / `wtype` (Wayland) if installed, or `ratpoison -c "meta ..."`
-  for WM bindings.
+- To test interactive TUI keys (`w`, `m`, `s`, `r`, `q`, `Enter`, `Esc`) in a
+  running card without a human touching the keyboard:
+  - Prefer `carddeck` CLI when testing card/Wi-Fi operations (`carddeck cards open`,
+    `carddeck wifi ...`), OR
+  - Run an isolated interactive PTY test via SSH (`ssh -tt ...`) for terminal
+    rendering checks, OR
+  - Use `xdotool` (X11) / `wtype` (Wayland) if installed, or `ratpoison -c "meta ..."`
+    for WM bindings.
 
 ### Primitive D — Clean Teardown & Result Recording
 
@@ -181,11 +186,11 @@ At the end of every test case, record one structured row in your test report:
 ```markdown
 | Case ID | Target | Kernel / Rev | Result | Evidence / Notes |
 |---|---|---|---|---|
-| UPSTREAM-01 | YeeLoong 8089 | 6.18.66 / 35818a0 | PASS | wait=yes, BogoMIPS=528.38, total_trans=794 |
+| WIFI-03 | YeeLoong 8089 | 6.18.66 / 231efb1 | PASS | bss_flush 0 -> 8s rtl8187 scan -> 8 APs on CTRL-EVENT-SCAN-RESULTS |
 ```
 
 Valid statuses:
 - `PASS` — All pass criteria observed directly (command output or screenshot).
 - `FAIL` — Any assertion violated; include exact command output / screenshot defect.
-- `BLOCKED` — Prerequisite missing on target hardware.
+- `BLOCKED` — Prerequisite missing (e.g., no Wi-Fi NIC on a wired-only box).
 - `SKIP` — Explicitly excluded by user scope.

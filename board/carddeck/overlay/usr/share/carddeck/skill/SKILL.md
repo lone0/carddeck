@@ -3,8 +3,9 @@ name: carddeck
 description: >
   End-user customization and runtime operation of a CardDeck Linux system.
   Use when customizing the shell prompt, shell aliases/exports, persistent
-  cards, terminal appearance/fonts, window manager hotkeys, or Fcitx 5 + Rime
-  Chinese input on a running CardDeck machine.
+  cards, Card Definitions, WiFi profiles or RF monitoring, terminal
+  appearance/fonts, window manager hotkeys, or Fcitx 5 + Rime Chinese input on
+  a running CardDeck machine.
 ---
 
 # CardDeck System Skill
@@ -35,6 +36,9 @@ input method, and editable user config paths.
   - Shell prompt, aliases, functions, global exports: `~/.bashrc` (sourced
     automatically on login shells via `/etc/profile.d/90-user-bashrc.sh`).
   - Terminal & WM overrides: see [`display.md`](display.md) and `carddeck info`.
+  - WiFi profiles: manage via `carddeck wifi ...` or `[w] WiFi` on
+    `CardDeck-Launcher` (stored in `/var/lib/carddeck/wpa_supplicant.conf`,
+    mode `0600`; see [`wifi.md`](wifi.md)).
   - Rime user dictionary & overrides: `~/.local/share/fcitx5/rime/`.
 - Back up a config file before editing it, and verify the live result after
   applying changes.
@@ -44,6 +48,7 @@ input method, and editable user config paths.
 Read the relevant guide next to this file before making changes:
 
 - [`cards.md`](cards.md) — persistent cards, `card-launcher`, `card-run`, state layout, per-card encrypted env
+- [`wifi.md`](wifi.md) — inline WiFi profile widget, `carddeck-wifi` RF monitor card, `carddeck wifi` CLI
 - [`shell.md`](shell.md) — default shell, customizing `PS1` without breaking persistent env, aliases & exports
 - [`display.md`](display.md) — this machine's display stack, terminal config, WM hotkeys, fonts, and Fcitx 5 + Rime
 
@@ -56,6 +61,7 @@ Read the relevant guide next to this file before making changes:
 | Open a new managed card | `carddeck cards open --title MyCard -- <cmd>` |
 | List / define launcher cards | `carddeck defs list --json` / `carddeck defs define <id> --name <n> -- <cmd>` |
 | Inspect / promote learned TUIs | `carddeck shortcuts list --json` / `carddeck shortcuts promote <id>` |
+| Inspect / configure WiFi | `carddeck wifi status --json` / `carddeck wifi connect <ssid> [psk]` / `carddeck wifi monitor` |
 | Customize shell prompt | Set `PS1` in `~/.bashrc` (see [`shell.md`](shell.md)) |
 | Check / toggle Chinese IME | `carddeck im status` / `carddeck im toggle` |
 | Reload terminal or fonts | `carddeck reload terminal` / `carddeck reload fonts` |

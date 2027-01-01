@@ -4,6 +4,7 @@ import pty
 import re
 import select
 import signal
+import socket
 import subprocess
 import tempfile
 import termios
@@ -32,7 +33,12 @@ class LauncherTests(unittest.TestCase):
         cls.metrics = Path(cls.tempdir.name) / "test-metrics"
         flags = ["cc", "-std=c11", "-Wall", "-Wextra", "-Werror"]
         subprocess.run(
-            flags + [str(PACKAGE / "src/card-launcher.c"), "-o", str(cls.launcher)],
+            flags + [
+                str(PACKAGE / "src/card-launcher.c"),
+                str(PACKAGE / "src/wifi_ctl.c"),
+                str(PACKAGE / "src/wifi_popup.c"),
+                "-o", str(cls.launcher),
+            ],
             check=True,
         )
         subprocess.run(
@@ -40,7 +46,12 @@ class LauncherTests(unittest.TestCase):
             check=True,
         )
         subprocess.run(
-            flags + [str(PACKAGE / "tests/test_metrics.c"), "-o", str(cls.metrics)],
+            flags + [
+                str(PACKAGE / "tests/test_metrics.c"),
+                str(PACKAGE / "src/wifi_ctl.c"),
+                str(PACKAGE / "src/wifi_popup.c"),
+                "-o", str(cls.metrics),
+            ],
             check=True,
         )
 
@@ -189,15 +200,15 @@ esac
             try:
                 wait_for(lambda: b"\x1b[?1006h" in output and b"Open Cards" in output)
                 self.assertIn(b"btop", output)
-                # Row 17 (header), col 2 (margin), button release, wheel must be ignored
-                os.write(master, b"\x1b[<0;2;18M\x1b[<0;3;17M"
-                         b"\x1b[<0;3;18m\x1b[<64;3;18M")
+                # Row 18 (header), col 2 (margin), button release, wheel must be ignored
+                os.write(master, b"\x1b[<0;2;19M\x1b[<0;3;18M"
+                         b"\x1b[<0;3;19m\x1b[<64;3;19M")
                 time.sleep(0.2)
                 self.assertEqual(lines(), [])
-                # Split SGR click on row 18 ([b] btop) across poll iterations
+                # Split SGR click on row 19 ([b] btop) across poll iterations
                 os.write(master, b"\x1b[<0;15;")
                 time.sleep(2.2)
-                os.write(master, b"18M")
+                os.write(master, b"19M")
                 wait_for(lambda: "spawn 1 CardDeck-btop" in lines())
                 # Second activation with b key deduplicates via focus
                 os.write(master, b"b")
@@ -372,11 +383,11 @@ esac
                 # Open btop (id 2) and confirm it appears in Open Cards sorted by WM slot ([1] btop, [2] Shell)
                 os.write(master, b"b")
                 wait_for(lambda: b"CardDeck-btop" in output)
-                # Click row 22 -> WM slot 1 -> Card 2 (btop)
-                os.write(master, b"\x1b[<0;8;22M")
-                wait_for(lambda: lines().count("focus 2") == 1)
-                # Click row 23 -> WM slot 2 -> Card 1 (Shell)
+                # Click row 23 -> WM slot 1 -> Card 2 (btop)
                 os.write(master, b"\x1b[<0;8;23M")
+                wait_for(lambda: lines().count("focus 2") == 1)
+                # Click row 24 -> WM slot 2 -> Card 1 (Shell)
+                os.write(master, b"\x1b[<0;8;24M")
                 wait_for(lambda: lines().count("focus 1") == 1)
                 # Press '1' key -> WM slot 1 -> Card 2 (btop)
                 os.write(master, b"1")
@@ -474,3 +485,100 @@ esac
                             pass
                 os.close(master)
                 os.close(slave)
+
+    def test_old_launcher_exit_preserves_newer_socket_and_ignores_unmanaged_window(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            state = base / "state"
+            pids = base / "pids"
+            pids.mkdir()
+            log = base / "wm.log"
+            sock_path = base / "launcher.sock"
+            wm = base / "carddeck-wm"
+            wm.write_text(
+                f"""#!/bin/sh
+cmd=$1
+shift
+case "$cmd" in
+  spawn)
+    id=$1
+    title=$2
+    printf 'spawn %s %s\\n' "$id" "$title" >> "{log}"
+    printf '%s\\n' "$$" > "{pids}/$id"
+    exec sleep 60
+    ;;
+  slots)
+    printf '1 1\\n999 2\\n'
+    ;;
+  focus|ping|wait|focus-launcher)
+    exit 0
+    ;;
+esac
+"""
+            )
+            wm.chmod(0o755)
+            env = dict(
+                os.environ,
+                PATH=str(base) + os.pathsep + os.environ["PATH"],
+                CARDDECK_STATE_DIR=str(state),
+                CARDDECK_SOCKET=str(sock_path),
+                CARDDECK_CARD_RUN=str(self.card_run),
+            )
+            m1, s1 = pty.openpty()
+            m2, s2 = pty.openpty()
+            p1 = subprocess.Popen([self.launcher], stdin=s1, stdout=s1, stderr=s1, env=env)
+            p2 = None
+            try:
+                deadline = time.monotonic() + 4.0
+                while time.monotonic() < deadline and not sock_path.exists():
+                    time.sleep(0.05)
+                self.assertTrue(sock_path.exists())
+                ino1 = sock_path.stat().st_ino
+
+                # Simulate S42carddeck restart overlap: newer launcher binds the same socket path
+                p2 = subprocess.Popen([self.launcher], stdin=s2, stdout=s2, stderr=s2, env=env)
+                deadline = time.monotonic() + 4.0
+                while time.monotonic() < deadline:
+                    if sock_path.exists() and sock_path.stat().st_ino != ino1:
+                        break
+                    time.sleep(0.05)
+                self.assertTrue(sock_path.exists())
+                ino2 = sock_path.stat().st_ino
+                self.assertNotEqual(ino1, ino2)
+
+                # Exiting the older launcher MUST NOT unlink the newer instance's socket!
+                p1.terminate()
+                p1.wait(timeout=5)
+                self.assertTrue(sock_path.exists(), "old launcher unlinked newer launcher's socket")
+                self.assertEqual(sock_path.stat().st_ino, ino2)
+
+                # Abruptly closing an IPC client must not kill p2 via SIGPIPE
+                cli = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                cli.connect(str(sock_path))
+                cli.close()
+
+                # New --open IPC request still reaches p2 cleanly, and unmanaged WM slot 999 never enters deck
+                subprocess.run(
+                    [self.launcher, "--open", "--title", "CardDeck-Two", "--", "/bin/sh"],
+                    env=env, check=True, timeout=5,
+                )
+                deadline = time.monotonic() + 4.0
+                while time.monotonic() < deadline and (not log.exists() or "CardDeck-Two" not in log.read_text()):
+                    time.sleep(0.05)
+                self.assertIsNone(p2.poll())
+                self.assertIn("CardDeck-Two", log.read_text())
+                deck_ids = (state / "deck").read_text().splitlines()
+                self.assertNotIn("999", deck_ids)
+                self.assertEqual(len(deck_ids), 2)
+            finally:
+                for proc in (p1, p2):
+                    if proc is not None and proc.poll() is None:
+                        proc.terminate()
+                        proc.wait(timeout=5)
+                for p in pids.iterdir():
+                    if p.name.isdigit():
+                        try:
+                            os.kill(int(p.read_text().strip()), signal.SIGTERM)
+                        except ProcessLookupError:
+                            pass
+                os.close(m1); os.close(s1); os.close(m2); os.close(s2)

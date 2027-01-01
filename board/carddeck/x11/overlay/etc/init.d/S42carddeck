@@ -61,8 +61,14 @@ case "$1" in
     ;;
   stop)
     printf "Stopping Card Deck: "
-    start-stop-daemon -K -q -p "$PIDFILE" 2>/dev/null || killall ratpoison 2>/dev/null || true
+    killall card-launcher 2>/dev/null || true
     killall xterm 2>/dev/null || true
+    i=0
+    while pidof card-launcher >/dev/null 2>&1 && [ "$i" -lt 20 ]; do
+        sleep 0.1
+        i=$((i + 1))
+    done
+    start-stop-daemon -K -q -p "$PIDFILE" 2>/dev/null || killall ratpoison 2>/dev/null || true
     start-stop-daemon -K -q -p "$FCITX_PIDFILE" 2>/dev/null || killall fcitx5 2>/dev/null || true
     if [ -f "$DBUS_PIDFILE" ]; then
         start-stop-daemon -K -q -p "$DBUS_PIDFILE" 2>/dev/null || true

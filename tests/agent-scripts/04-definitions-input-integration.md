@@ -22,11 +22,12 @@ launching with tricky argument quoting (`""`, spaces, CJK Unicode), and removal.
    - **Check 1:** `88-argtest` appears in `carddeck defs list --json` and
      `/root/.config/carddeck/cards.d/88-argtest.card` exists.
 2. Focus Slot `0` (`CardDeck-Launcher`) and confirm `[z] ArgTest` renders under
-   `Launch`, then trigger the definition (press `z` or launch via `carddeck
-   cards open`), wait 3 s, and verify `/tmp/int01.out`:
-   ```sh
-   cat /tmp/int01.out
-   ```
+   `Launch` (capture `int01-launcher.png` if verifying visually), then trigger
+   the definition (press `z` or launch via `carddeck cards open`):
+   - Wait 3 s and verify `/tmp/int01.out`:
+     ```sh
+     cat /tmp/int01.out
+     ```
    - **Check 2:** Exact 3 lines:
      ```text
      <>
@@ -103,6 +104,7 @@ vendor-neutral skill symlink, and user dotfile overrides.
    carddeck cards list
    carddeck defs list --json
    carddeck shortcuts list --json
+   carddeck wifi status --json || true
    carddeck im status
    carddeck docs | head -n 20
    ```
@@ -115,11 +117,10 @@ vendor-neutral skill symlink, and user dotfile overrides.
    ls /usr/share/carddeck/skill/
    ```
    - **Check 2:** Symlink resolves to `/usr/share/carddeck/skill`; directory
-     contains `SKILL.md`, `cards.md`, `shell.md`, `display.md`.
+     contains `SKILL.md`, `cards.md`, `wifi.md`, `shell.md`, `display.md`.
 3. Verify `~/.bashrc` prompt override preserves the `card-env.bash` hook:
-   - Check `/etc/profile.d/90-user-bashrc.sh` exists and
-     `bash -l -c 'declare -F __carddeck_save_env'` succeeds even when
-     `~/.bashrc` sets a custom `PS1`.
+   - Check `/etc/profile.d/90-user-bashrc.sh` exists and `bash -l -c 'declare -F __carddeck_save_env'`
+     succeeds even when `~/.bashrc` sets a custom `PS1`.
 4. Verify `carddeck reload fonts` exits `0`.
 
 **PASS:** Checks 1, 2, 3, and 4 succeed.
@@ -209,10 +210,11 @@ unwanted browser card at boot.
 1. Confirm no browser card exists in `/var/lib/carddeck/deck` or `ps w`.
 2. **On x86 Wayland:** Verify `which cog` exists and `cog --version` exits `0`.
 3. **On X11 (YeeLoong):** Check installed text-oriented web browser (e.g.,
-   `which edbrowse w3m lynx`), open a local test HTML file
-   (`echo '<h1>CardDeck Web OK</h1>' > /tmp/test.html`) inside an ephemeral
-   card, capture `int06-browser.png`, and visually verify `CardDeck Web OK`
-   renders cleanly.
+   `which w3m lynx links elinks` if included in the target image), open a local
+   test HTML file (`echo '<h1>CardDeck Web OK</h1>' > /tmp/test.html`) inside
+   an ephemeral card, capture `int06-browser.png`, and visually verify
+   `CardDeck Web OK` renders cleanly (or mark `SKIP` if no browser package is
+   configured on that minimal target defconfig).
 4. Clean up `/tmp/test.html`.
 
 **PASS:** No auto-started browser card, and on-demand browser capability matches

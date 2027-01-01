@@ -249,6 +249,91 @@ container (`card-run`) from the TUI app ensures crashed apps remain inspectable
 and recoverable across reboots. Cross-compiles identically for `x86_64` and
 `mips64el` Loongson-2F with host unit tests (`package/card-launcher/tests/`).
 
+## Event-driven runtime architecture (zero background polling)
+
+**Decision:** Both `card-launcher` and `card-run` are single-threaded C11
+processes driven exclusively by POSIX `poll(2)` kernel event multiplexing rather
+than background timer loops:
+
+- **`card-launcher` `poll(2)` event loop (5 multiplexed fds):**
+  1. `sigchld_pipe[0]` — woken immediately by `SIGCHLD` when any managed card
+     terminal exits or is closed via `Alt+Q`.
+  2. `ipc_fd` (`$XDG_RUNTIME_DIR/card-launcher.sock`) — woken by WM open
+     requests (`Alt+Enter` → `card-launcher --open`), CLI calls, and `NOTIFY`
+     pushes from `card-run`.
+  3. `STDIN_FILENO` — woken by keyboard input, SGR mouse clicks, and DECSET
+     1004 terminal focus notifications (`\033[I` FocusIn / `\033[O` FocusOut).
+  4. `/dev/rfkill` (`<linux/rfkill.h>`) — woken immediately by the kernel on
+     WLAN hardware/software rfkill changes.
+  5. `NETLINK_ROUTE` (`RTMGRP_LINK | RTMGRP_IPV4_IFADDR | RTMGRP_IPV6_IFADDR`)
+     — woken immediately on link up/down (`IFF_LOWER_UP`), DHCP IPv4/IPv6 lease
+     changes, and NIC hotplug.
+  6. `wpa_mon.fd` (attached only while the inline `[w] WiFi` pop-up is open;
+     `wpa_supplicant` `SOCK_DGRAM` `ATTACH`) — woken immediately on
+     `CTRL-EVENT-SCAN-RESULTS`, `CTRL-EVENT-SCAN-FAILED`, and association state
+     changes so slow-scanning radios (e.g. ~8 s on USB `rtl8187`) populate live
+     without fixed-delay polling.
+  When `card-launcher` is unfocused (hidden behind another fullscreen card),
+  `poll()` blocks with `timeout = -1` (0 wakeups/s, 0.0% CPU); while focused on
+  Slot 0, a 2 s timeout refreshes only the visible clock/CPU/memory stats.
+- **`card-run` → `card-launcher` push notifications:** `card-run` blocks in
+  `poll()` on a unified `event_pipe` self-pipe fed by `SIGCHLD`, `SIGTERM`/
+  `SIGHUP`, `SIGUSR1` (sent by bash's `PROMPT_COMMAND`), and `SIGUSR2` (sent by
+  bash's `DEBUG` trap when starting a command). Only when a card's live
+  foreground command (`fg`), `cwd`, or newly promoted learned shortcut actually
+  changes does `card-run` send a non-blocking `NOTIFY\0` message over
+  `card-launcher.sock` (with `SIGPIPE` ignored / `MSG_NOSIGNAL`). Direct-app
+  cards (`btop`, `carddeck-wifi`, etc.) write their initial label before
+  `fork()` and sleep in `poll(..., -1)` until exit or shutdown.
+- **Window Manager / `carddeck-wm` notifications:** `/usr/bin/carddeck-wm` is a
+  stateless one-shot adapter (`spawn`, `focus`, `slots`, `wait`, `ping`), not a
+  polling daemon. `card-launcher` learns of WM switches via DECSET 1004
+  FocusIn/FocusOut from `xterm`/`foot`, learns of card closes via `SIGCHLD`,
+  and learns of new cards via `card-launcher.sock` — running `carddeck-wm slots`
+  only on startup, card open, card close, or FocusIn (never on a timer).
+
+**Reason:** Eliminates background wakeups across Xorg, `ratpoison`/`sway`,
+`fcitx5`, `card-launcher`, and every idle `card-run` instance (verified at 0
+wakeups/5 s per idle card and 0.8% total idle CPU on a 2009 800 MHz Loongson-2F
+YeeLoong 8089), while keeping UI reactions to card switches, rfkill, and network
+events instantaneous.
+
+## Two-tier WiFi management and RF monitoring
+
+**Decision:** WiFi is split into two interfaces sharing a common C11 control
+library (`wifi_ctl.c`) built strictly on mainline cross-platform Linux APIs
+(`wpa_supplicant` Unix `SOCK_DGRAM` control interface, `nl80211`/`iw`,
+`/dev/rfkill`, `NETLINK_ROUTE`, `/sys/class/net`, `getifaddrs()`):
+
+- **Everyday inline widget & ephemeral pop-up (`card-launcher`, `wifi_popup.c`):**
+  Row 10 of `CardDeck-Launcher` shows live signal bars, SSID, connection state,
+  and IPv4/IPv6 addresses (falling back to the active `ARPHRD_ETHER` wired NIC
+  when no wireless adapter is present), paired with clickable/hotkeyed
+  `[w] WiFi` and `[m] Monitor` actions. Pressing `w` opens an ephemeral inline
+  profile pop-up to switch saved profiles, scan and connect (masked passphrase
+  prompt), add hidden SSIDs, edit SSID/PSK/priority, forget profiles, or
+  disconnect; pressing `Esc`/`q` dismisses it back to the clean dashboard.
+- **Long-lived professional RF monitor card (`/usr/bin/carddeck-wifi`):**
+  Opened via `[m] Monitor` or `carddeck wifi monitor` as a singleton managed
+  card. Uses a responsive full-screen `TIOCGWINSZ`/`SIGWINCH` layout with
+  side-by-side framed panes (`Link & Radio PHY` on the left; `Signal Quality,
+  Error Statistics & Nearby APs` with co-channel count and `[s]` rescan on the
+  right) plus full-width multi-row rolling throughput and auto-scaled signal
+  dBm charts (up to 300 s ring buffer, scaling dynamically to terminal width and
+  height). When unfocused (`\033[O`), it skips `iw` forks, scan reads, and
+  terminal redraws while continuing lightweight 1 s sysfs/RSSI sampling so the
+  temporal history is intact when switching back.
+- **Managed `wpa_supplicant` persistence (`S40wpa_supplicant`):** Auto-detects
+  `/sys/class/net/*/wireless` at boot, migrates `/etc/wpa_supplicant.conf` into
+  `/var/lib/carddeck/wpa_supplicant.conf` (`0600`, `update_config=1`) so saved
+  profiles survive rootfs updates, and silently exits on wired-only hardware.
+
+**Reason:** Average users touch WiFi rarely and want an unobtrusive live status
+indicator plus a disposable pop-up, whereas technicians troubleshooting wireless
+links want a persistent diagnostic card with continuous 60-second history. Using
+only mainline Linux APIs ensures identical behavior from legacy 2009 USB
+802.11b/g hardware (`rtl8187`) up to modern Wi-Fi 7 `nl80211` adapters.
+
 ## Buildroot version pinning, startup, and locale
 
 **Decision:**
@@ -267,10 +352,11 @@ locale-related exits.
 ## On-device CLI and self-service agent skill
 
 **Decision:** Every image installs a lightweight POSIX CLI (`/usr/bin/carddeck`:
-`info [--json]`, `cards`, `im`, `reload`, `docs`) and a concise on-device skill
-under `/usr/share/carddeck/skill/` (`SKILL.md`, `cards.md`, `shell.md`, plus a
-display-stack-specific `display.md` layered by `wayland/overlay` or
-`x11/overlay`), exposed at the single open path `~/.agents/skills/carddeck`.
+`info [--json]`, `cards`, `defs`, `shortcuts`, `wifi`, `im`, `reload`, `docs`)
+and a concise on-device skill under `/usr/share/carddeck/skill/` (`SKILL.md`,
+`cards.md`, `wifi.md`, `shell.md`, plus a display-stack-specific `display.md`
+layered by `wayland/overlay` or `x11/overlay`), exposed at the single open path
+`~/.agents/skills/carddeck`.
 User customizations live in persistent override locations (`~/.bashrc` sourced
 via `/etc/profile.d/90-user-bashrc.sh`, `~/.Xresources` merged by
 `S42carddeck`, and `~/.config/sway/local.conf` included by `sway/config`).
