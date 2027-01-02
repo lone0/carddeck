@@ -1,0 +1,9 @@
+config BR2_PACKAGE_CARDDECK_ZOT
+	bool "carddeck-zot"
+	depends on BR2_PACKAGE_HOST_GO_TARGET_ARCH_SUPPORTS
+	select BR2_PACKAGE_HOST_GO
+	help
+	  zot terminal AI agent for CardDeck.
+
+	  zot is a Go TUI agent with streaming and JSON modes, tool execution,
+	  and an intentionally terminal-native mouse/selection model.

@@ -1,5 +1,7 @@
 menu "CardDeck packages"
 
+source "$BR2_EXTERNAL_CARDDECK_PATH/package/carddeck-zero/Config.in"
+source "$BR2_EXTERNAL_CARDDECK_PATH/package/carddeck-zot/Config.in"
 source "$BR2_EXTERNAL_CARDDECK_PATH/package/card-launcher/Config.in"
 source "$BR2_EXTERNAL_CARDDECK_PATH/package/carddeck-ecm/Config.in"
 source "$BR2_EXTERNAL_CARDDECK_PATH/package/carddeck-rime/Config.in"

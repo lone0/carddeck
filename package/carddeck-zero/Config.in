@@ -1,0 +1,9 @@
+config BR2_PACKAGE_CARDDECK_ZERO
+	bool "carddeck-zero"
+	depends on BR2_PACKAGE_HOST_GO_TARGET_ARCH_SUPPORTS
+	select BR2_PACKAGE_HOST_GO
+	help
+	  Zero terminal coding agent for CardDeck.
+
+	  Zero is a Go TUI agent with streaming model responses, tool approval,
+	  sandbox support, and application-level mouse handling.
